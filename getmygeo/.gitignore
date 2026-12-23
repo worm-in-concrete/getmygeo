@@ -1,0 +1,14 @@
+# Бэкапы и скомпилированные бинарники
+getmygeo.bak/
+dist/
+*.exe
+*.bak
+
+# Node / Web артефакты (если есть)
+node_modules/
+build/
+.next/
+.vite/
+
+# Системные файлы
+.DS_Store

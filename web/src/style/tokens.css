@@ -1,0 +1,39 @@
+/* Токены. Значения, которые используются в других файлах.
+ * Переопределяются темой LuCI через CSS-переменные — все
+ * var() имеют fallback на случай standalone. */
+
+:root {
+    --gmg-gap-xs: 4px;
+    --gmg-gap-sm: 8px;
+    --gmg-gap-md: 12px;
+    --gmg-gap-lg: 16px;
+    --gmg-gap-xl: 24px;
+    --gmg-gap-2xl: 32px;
+
+    --gmg-radius-sm: 4px;
+    --gmg-radius-md: 8px;
+    --gmg-radius-lg: 10px;
+
+    --gmg-font-xs: 10px;
+    --gmg-font-sm: 11px;
+    --gmg-font-md: 13px;
+    --gmg-font-lg: 15px;
+    --gmg-font-xl: 16px;
+
+    --gmg-color-ok-fg: #4ade80;
+    --gmg-color-ok-bg: rgba(74, 222, 128, 0.12);
+    --gmg-color-ok-border: rgba(74, 222, 128, 0.45);
+
+    --gmg-color-err-fg: #f87171;
+    --gmg-color-err-bg: rgba(248, 113, 113, 0.12);
+    --gmg-color-err-border: rgba(248, 113, 113, 0.45);
+
+    --gmg-color-warn-fg: #ffc107;
+    --gmg-color-warn-bg: rgba(255, 193, 7, 0.12);
+
+    --gmg-color-muted: var(--text-color-muted, #aaa);
+    --gmg-color-panel: rgba(255, 255, 255, 0.01);
+
+    --gmg-section-min: 480px;
+    --gmg-dashboard-min: 220px;
+}

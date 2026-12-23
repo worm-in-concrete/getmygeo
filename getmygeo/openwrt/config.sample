@@ -1,0 +1,25 @@
+config global 'main'
+	option debug '1'
+	option auto_update '1'
+	option update_interval '6'
+	option update_on_boot '1'
+
+config sandbox 'limits'
+	option path_tmp_dir '/tmp/getmygeo'
+	option path_output_dir '/tmp/test12, /tmp/test1'   # inline-коммент: парсер должен обрезать
+	option path_configs_dir '/etc/sing-box'
+
+config database 'cfg0391da'
+	option name 'discord'
+	option enabled '1'
+	option url 'https://raw.githubusercontent.com/123jjck/cdn-ip-ranges/main/discord-voice/discord-voice_plain.txt'
+	option output_type 'dat'
+	option path '/tmp/test12/list11'
+	option type 'ip'
+
+config database 'cfg0491da'
+	option name 'v2fly'
+	option enabled '0'
+	option url 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat'
+	option output_type 'plain'
+	option type 'domain'

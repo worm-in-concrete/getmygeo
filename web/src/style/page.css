@@ -1,0 +1,99 @@
+/* Шапка страницы, сводка, фильтры, сетка секций. */
+
+.gmg-page__head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--gmg-gap-lg);
+    margin: 0 0 24px 0;
+    flex-wrap: wrap;
+}
+
+.gmg-page__title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+.gmg-page__head-actions {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.gmg-page__summary {
+    display: flex;
+    align-items: baseline;
+    font-size: var(--gmg-font-md);
+    color: var(--gmg-color-muted);
+}
+
+.gmg-summary__item {
+    background: transparent;
+    border: 0;
+    padding: 2px 6px;
+    margin: -2px 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border-radius: var(--gmg-radius-sm);
+    transition: background-color 0.15s ease,
+                color 0.15s ease;
+}
+
+.gmg-summary__item b {
+    font-weight: 600;
+    opacity: 0.95;
+    margin-right: 2px;
+}
+
+.gmg-summary__item:hover {
+    background: rgba(127, 127, 127, 0.08);
+    color: var(--text-color, #eee);
+}
+
+.gmg-summary__item:focus-visible {
+    outline: 2px solid var(--primary-color, #5a9fd4);
+    outline-offset: 1px;
+}
+
+.gmg-summary__item--active {
+    color: var(--gmg-color-ok-fg);
+}
+
+.gmg-summary__stat {
+    padding: 2px 6px;
+    margin: -2px 0;
+    opacity: 0.85;
+}
+
+.gmg-summary__stat b {
+    font-weight: 600;
+    opacity: 0.95;
+    margin-right: 2px;
+}
+
+.gmg-summary__sep {
+    opacity: 0.4;
+    user-select: none;
+}
+
+.gmg-sections {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-2xl);
+}
+
+/* Фильтры: клик по «N enabled» или «N disabled» в сводке
+ * навешивает на корень модификатор, который скрывает
+ * неподходящие плитки и секции, оставшиеся пустыми. */
+
+.gmg-page--filter-enabled .gmg-tile--disabled { display: none; }
+.gmg-page--filter-enabled .gmg-dashboard:not(:has(.gmg-tile--enabled)) { display: none; }
+.gmg-page--filter-enabled .gmg-section:not(:has(.gmg-tile--enabled)) { display: none; }
+
+.gmg-page--filter-disabled .gmg-tile--enabled { display: none; }
+.gmg-page--filter-disabled .gmg-dashboard:not(:has(.gmg-tile--disabled)) { display: none; }
+.gmg-page--filter-disabled .gmg-section:not(:has(.gmg-tile--disabled)) { display: none; }

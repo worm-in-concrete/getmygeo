@@ -1,0 +1,100 @@
+/* Кнопки. gmg-btn — общий контейнер формы, gmg-btn--<mod>
+ * — цветовой акцент. В покое кнопки нейтральны; цвет
+ * появляется при наведении и удержании фокуса. */
+
+body button.cbi-button.gmg-btn {
+    border: 1px solid var(--border-color, #4f4f4f);
+    background: transparent;
+    cursor: pointer;
+    transition: background-color 0.15s ease,
+                border-color 0.15s ease,
+                color 0.15s ease,
+                filter 0.15s ease;
+}
+
+body button.cbi-button.gmg-btn:hover,
+body button.cbi-button.gmg-btn:focus {
+    background: rgba(180, 180, 180, 0.16);
+    border-color: rgba(180, 180, 180, 0.5);
+}
+
+/* ─── Модификаторы ─────────────────────────────────────── */
+
+/* Действие созидающее: Add, Save, Update. Зелёный —
+ * тот же, что у статуса «fresh» в плитке. */
+body button.cbi-button.gmg-btn--ok:hover,
+body button.cbi-button.gmg-btn--ok:focus {
+    background: var(--gmg-color-ok-bg);
+    border-color: var(--gmg-color-ok-border);
+    color: var(--gmg-color-ok-fg);
+}
+
+/* Действие-навигация: Edit, Edit groups. Синий акцент
+ * LuCI-темы. */
+body button.cbi-button.gmg-btn--info:hover,
+body button.cbi-button.gmg-btn--info:focus {
+    background: rgba(90, 159, 212, 0.14);
+    border-color: var(--primary-color, #5a9fd4);
+    color: var(--primary-color, #5a9fd4);
+}
+
+/* Действие-отмена: Cancel. Жёлтый — не акцент ошибки, а
+ * пауза, «подумать». */
+body button.cbi-button.gmg-btn--warn:hover,
+body button.cbi-button.gmg-btn--warn:focus {
+    background: var(--gmg-color-warn-bg);
+    border-color: var(--gmg-color-warn-fg);
+    color: var(--gmg-color-warn-fg);
+}
+
+/* Действие-удаление: Del. Красный текст и рамка постоянны,
+ * заливка только при наведении — как в плитке. */
+body button.cbi-button.gmg-btn--danger {
+    color: var(--gmg-color-err-fg);
+    border-color: var(--gmg-color-err-border);
+}
+
+body button.cbi-button.gmg-btn--danger:hover,
+body button.cbi-button.gmg-btn--danger:focus {
+    background: var(--gmg-color-err-bg);
+    border-color: var(--gmg-color-err-fg);
+    color: var(--gmg-color-err-fg);
+}
+
+/* ─── Точки на плитке: цвет по data-атрибуту ───────────── */
+
+/* Кнопки внутри плитки — сами не несут класса gmg-btn--*.
+ * Цвет задаётся по data-gmg-tag / data-gmg-ui: атрибут уже
+ * есть в разметке, отдельные классы не нужны. */
+
+body button.cbi-button[data-gmg-tag="update"]:hover {
+    border-color: var(--gmg-color-ok-border);
+    color: var(--gmg-color-ok-fg);
+    background: var(--gmg-color-ok-bg);
+}
+
+body button.cbi-button[data-gmg-ui="edit"]:hover,
+body button.cbi-button[data-gmg-ui="edit-groups"]:hover {
+    border-color: var(--primary-color, #5a9fd4);
+    color: var(--primary-color, #5a9fd4);
+    background: rgba(90, 159, 212, 0.14);
+}
+
+/* Del на плитке уже имеет gmg-btn--danger. Правило выше
+ * покрывает и его. */
+
+/* ─── Размеры кнопок внутри плитки ─────────────────────── */
+
+.gmg-tile__actions .cbi-button {
+    font-size: var(--gmg-font-sm);
+    padding: 4px 10px;
+}
+
+/* ─── Pending ──────────────────────────────────────────── */
+
+.gmg-btn--pending.cbi-button {
+    background-color: var(--gmg-color-warn-bg);
+    border-color: var(--gmg-color-warn-fg);
+    color: var(--gmg-color-warn-fg);
+    cursor: progress;
+}

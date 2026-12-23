@@ -1,0 +1,116 @@
+/* Модалка групп: пузыри, карточки, drag-and-drop. */
+
+.gmg-groups-modal__toolbar {
+    display: flex;
+    justify-content: flex-end;
+    margin-bottom: 12px;
+}
+
+.gmg-groups-modal__bubbles {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-height: 60vh;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+.gmg-group-bubble {
+    border: 1px solid var(--border-color, #333);
+    border-radius: var(--gmg-radius-md);
+    padding: 12px 14px;
+    background: var(--gmg-color-panel);
+    transition: border-color 0.15s ease,
+                background-color 0.15s ease;
+}
+
+.gmg-group-bubble--drop-target {
+    border-color: var(--gmg-color-ok-border);
+    background: var(--gmg-color-ok-bg);
+}
+
+.gmg-group-bubble--ungrouped {
+    border-style: dashed;
+    opacity: 0.85;
+}
+
+.gmg-group-bubble__head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 10px;
+}
+
+.gmg-group-bubble__name-input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    box-sizing: border-box;
+}
+
+.gmg-group-bubble__name-static {
+    flex: 1;
+    font-weight: 500;
+    opacity: 0.7;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-size: 12px;
+}
+
+.gmg-group-bubble__del {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    font-size: 11px;
+}
+
+.gmg-group-bubble__body {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+}
+
+.gmg-group-bubble__cards {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 36px;
+}
+
+.gmg-group-bubble__empty {
+    opacity: 0.4;
+    font-style: italic;
+    font-size: 12px;
+    padding: 8px 0;
+}
+
+.gmg-group-bubble__add {
+    flex-shrink: 0;
+    padding: 4px 10px;
+    font-size: 11px;
+}
+
+.gmg-list-card {
+    display: inline-block;
+    padding: 6px 12px;
+    border: 1px solid var(--border-color, #333);
+    border-radius: var(--gmg-radius-sm);
+    background: rgba(255, 255, 255, 0.02);
+    font-size: 12px;
+    cursor: grab;
+    user-select: none;
+    transition: background-color 0.15s ease,
+                border-color 0.15s ease,
+                opacity 0.15s ease;
+}
+
+.gmg-list-card:hover {
+    background: rgba(127, 127, 127, 0.08);
+    border-color: rgba(127, 127, 127, 0.45);
+}
+
+.gmg-list-card--dragging {
+    opacity: 0.5;
+    cursor: grabbing;
+}

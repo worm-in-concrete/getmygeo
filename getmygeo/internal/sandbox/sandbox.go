@@ -1,0 +1,632 @@
+// Package sandbox confines filesystem operations to a set of
+// allowed directories.
+//
+// The sandbox is organized around three categories of paths, each
+// with its own list of allowed roots:
+//
+//	Tmp      — working files: downloads, intermediate conversions.
+//	           Usually /tmp/getmygeo, lost on reboot.
+//
+//	Output   — compiled artifacts that VPN cores read: .dat, .srs,
+//	           .txt. Usually /etc/dae or /usr/share/v2ray.
+//
+//	Configs  — directories holding VPN core configuration files.
+//	           Usually /etc/sing-box. Used by commands that edit
+//	           live configs, not by the update pipeline.
+//
+// The category is passed explicitly on every operation. This makes
+// accidental cross-category writes impossible to miss: a deploy
+// step that tries to write into /tmp is rejected, not silently
+// accepted just because /tmp happens to be a sandbox root.
+//
+// # Safety
+//
+// The implementation is built on os.Root (Go 1.24+), which confines
+// all operations to a directory at the kernel level. Unlike lexical
+// path checks, os.Root is not vulnerable to symlink escapes or
+// TOCTOU races: the kernel itself refuses to follow a symlink that
+// would leave the root, and there is no window between validation
+// and use.
+//
+// os.Root is not a full sandbox. It does not block bind mounts,
+// special device files, or /proc-style filesystem behavior. It is
+// a defense against unintentional path traversal, not a substitute
+// for a container.
+package sandbox
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"getmygeo/internal/logging"
+)
+
+// Category selects which set of allowed roots a path is checked
+// against. Every operation requires an explicit category so that a
+// mistake is caught at the boundary rather than silently resolved
+// against the wrong root.
+type Category int
+
+const (
+	// Tmp holds temporary files: downloads, intermediate
+	// conversions. Files here are expected to be short-lived.
+	Tmp Category = iota
+
+	// Output holds compiled artifacts consumed by VPN cores:
+	// .dat, .srs, .txt.
+	Output
+
+	// Configs holds directories containing VPN core configuration
+	// files, for commands that edit live configs.
+	Configs
+)
+
+func (c Category) String() string {
+	switch c {
+	case Tmp:
+		return "tmp"
+	case Output:
+		return "output"
+	case Configs:
+		return "configs"
+	default:
+		return fmt.Sprintf("category(%d)", int(c))
+	}
+}
+
+// numCategories is the number of Category values. Used to size the
+// per-category arrays in Sandbox.
+const numCategories = 3
+
+// Roots holds the configured directories for each category.
+//
+// A category with no paths is allowed: operations that target it
+// will be rejected with a clear "category not configured" error,
+// which is more informative than "permission denied" or "outside
+// of sandbox".
+type Roots struct {
+	Tmp     []string
+	Output  []string
+	Configs []string
+}
+
+// pathsFor returns the slice of paths for a category.
+func (r Roots) pathsFor(cat Category) []string {
+	switch cat {
+	case Tmp:
+		return r.Tmp
+	case Output:
+		return r.Output
+	case Configs:
+		return r.Configs
+	default:
+		return nil
+	}
+}
+
+// Sandbox confines file operations to the configured roots.
+//
+// A Sandbox is safe for concurrent use. It is created once at
+// daemon startup and lives for the process lifetime. Close should
+// be called on graceful shutdown to release the underlying
+// directory handles.
+type Sandbox struct {
+	// roots[cat][i] is the os.Root for paths[cat][i].
+	roots [numCategories][]*os.Root
+	paths [numCategories][]string
+
+	mu sync.Mutex
+}
+
+// New opens a sandbox with the given roots.
+//
+// Every configured path is cleaned and opened with os.OpenRoot. If
+// a directory does not exist, it is created first: on first boot
+// the daemon's tmp and output directories may not be present yet.
+//
+// New does not require every category to be populated. A category
+// with an empty path list is valid; operations against it will
+// fail at resolve time with a clear error.
+//
+// Returns an error if any configured root cannot be created or
+// opened. If construction fails partway through, every root that
+// was already opened is closed before returning.
+func New(r Roots) (*Sandbox, error) {
+	sb := &Sandbox{}
+
+	catList := []struct {
+		cat   Category
+		paths []string
+	}{
+		{Tmp, r.Tmp},
+		{Output, r.Output},
+		{Configs, r.Configs},
+	}
+
+	// Detect roots that appear in more than one category. This is
+	// not an error — a dev host may legitimately put everything
+	// under one directory — but it usually means a configuration
+	// mistake, and it defeats the whole point of categorization.
+	seen := make(map[string]Category)
+	for _, e := range catList {
+		for _, p := range e.paths {
+			cleaned := filepath.Clean(p)
+			if prev, ok := seen[cleaned]; ok {
+				logging.L.Warn("sandbox: root in multiple categories",
+					"path", cleaned,
+					"first", prev.String(),
+					"second", e.cat.String())
+			} else {
+				seen[cleaned] = e.cat
+			}
+		}
+	}
+
+	for _, e := range catList {
+		for _, p := range e.paths {
+			if p == "" {
+				continue
+			}
+			cleaned := filepath.Clean(p)
+
+			if err := os.MkdirAll(cleaned, 0755); err != nil {
+				sb.Close()
+				logging.L.Error("sandbox: cannot create root",
+					"category", e.cat.String(),
+					"path", cleaned,
+					"err", err)
+				return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+			}
+
+			root, err := os.OpenRoot(cleaned)
+			if err != nil {
+				sb.Close()
+				logging.L.Error("sandbox: cannot open root",
+					"category", e.cat.String(),
+					"path", cleaned,
+					"err", err)
+				return nil, fmt.Errorf("sandbox: open root %s: %w", cleaned, err)
+			}
+
+			sb.roots[e.cat] = append(sb.roots[e.cat], root)
+			sb.paths[e.cat] = append(sb.paths[e.cat], cleaned)
+			logging.L.Debug("sandbox: root opened",
+				"category", e.cat.String(),
+				"path", cleaned)
+		}
+	}
+
+	total := 0
+	for _, r := range sb.roots {
+		total += len(r)
+	}
+	if total == 0 {
+		return nil, errors.New("sandbox: no roots configured")
+	}
+
+	logging.L.Info("sandbox: initialized",
+		"tmp", len(sb.roots[Tmp]),
+		"output", len(sb.roots[Output]),
+		"configs", len(sb.roots[Configs]))
+	return sb, nil
+}
+
+// Close releases all directory handles. Idempotent.
+func (s *Sandbox) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	var firstErr error
+	for cat := range s.roots {
+		for i, root := range s.roots[cat] {
+			if root == nil {
+				continue
+			}
+			if err := root.Close(); err != nil {
+				logging.L.Warn("sandbox: root close failed",
+					"category", Category(cat).String(),
+					"path", s.paths[cat][i],
+					"err", err)
+				if firstErr == nil {
+					firstErr = err
+				}
+			}
+		}
+	}
+	s.roots = [numCategories][]*os.Root{}
+	s.paths = [numCategories][]string{}
+	return firstErr
+}
+
+// Root returns the first configured path for a category, or "" if
+// the category is not configured.
+//
+// Callers that need to build a path (say, a temporary download
+// file) use this to find out where to put it. Sandbox does not
+// construct paths itself: names, extensions, and directory layouts
+// are the caller's domain.
+func (s *Sandbox) Root(cat Category) string {
+	if cat < 0 || int(cat) >= numCategories {
+		return ""
+	}
+	if len(s.paths[cat]) == 0 {
+		return ""
+	}
+	return s.paths[cat][0]
+}
+
+// Roots returns every configured path for a category as a copy.
+// Modifying the result does not affect the sandbox.
+func (s *Sandbox) Roots(cat Category) []string {
+	if cat < 0 || int(cat) >= numCategories {
+		return nil
+	}
+	out := make([]string, len(s.paths[cat]))
+	copy(out, s.paths[cat])
+	return out
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Path resolution
+// ─────────────────────────────────────────────────────────────────────────
+
+// resolve maps an absolute path to one of the roots of the given
+// category and returns the root handle plus a relative path
+// suitable for os.Root.
+//
+// The relative path is slash-separated on all platforms, which is
+// what os.Root expects. Root selection is based on filepath.Rel:
+// if the relative path does not start with "..", the target is
+// inside the root.
+//
+// This check is lexical. The actual escape prevention happens
+// inside os.Root at the kernel level; resolve only picks the right
+// root and produces a clean relative path.
+func (s *Sandbox) resolve(cat Category, path string) (*os.Root, string, error) {
+	if cat < 0 || int(cat) >= numCategories {
+		return nil, "", fmt.Errorf("sandbox: invalid category %d", int(cat))
+	}
+	if path == "" {
+		return nil, "", errors.New("sandbox: empty path")
+	}
+	if len(s.roots[cat]) == 0 {
+		return nil, "", fmt.Errorf("sandbox: category %s not configured", cat)
+	}
+
+	cleaned := filepath.Clean(path)
+
+	for i, rootPath := range s.paths[cat] {
+		rel, err := filepath.Rel(rootPath, cleaned)
+		if err != nil {
+			continue
+		}
+		if rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+
+		rel = filepath.ToSlash(rel)
+		if rel == "" {
+			rel = "."
+		}
+		return s.roots[cat][i], rel, nil
+	}
+
+	return nil, "", fmt.Errorf("sandbox: path %q is outside of %s roots",
+		path, cat)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Write operations
+// ─────────────────────────────────────────────────────────────────────────
+
+// WriteFile writes data to path in the given category.
+//
+// The parent directory is created if necessary. The write is not
+// atomic: readers may see a partial file. For atomic replacement
+// use WriteFileAtomic.
+func (s *Sandbox) WriteFile(cat Category, path string, data []byte) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: write rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(filepath.ToSlash(dir), 0755); err != nil {
+			logging.L.Error("sandbox: mkdir failed",
+				"category", cat.String(),
+				"path", path,
+				"dir", dir,
+				"err", err)
+			return fmt.Errorf("sandbox: mkdir %s: %w", dir, err)
+		}
+	}
+
+	if err := root.WriteFile(rel, data, 0644); err != nil {
+		logging.L.Error("sandbox: write failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: write %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: wrote",
+		"category", cat.String(),
+		"path", path,
+		"size", len(data))
+	return nil
+}
+
+// WriteFileAtomic writes data to path using a temporary file and a
+// rename, so that readers never observe a partially written file.
+//
+// The temporary file is created in the same directory as the
+// target, so the final rename stays within one filesystem and is
+// therefore atomic.
+func (s *Sandbox) WriteFileAtomic(cat Category, path string, data []byte) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: atomic write rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(filepath.ToSlash(dir), 0755); err != nil {
+			logging.L.Error("sandbox: mkdir failed",
+				"category", cat.String(),
+				"path", path,
+				"dir", dir,
+				"err", err)
+			return fmt.Errorf("sandbox: mkdir %s: %w", dir, err)
+		}
+	}
+
+	tmpRel := rel + ".tmp"
+	f, err := root.Create(tmpRel)
+	if err != nil {
+		logging.L.Error("sandbox: create temp failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return fmt.Errorf("sandbox: create temp %s: %w", tmpRel, err)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		f.Close()
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: write temp failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return fmt.Errorf("sandbox: write temp %s: %w", tmpRel, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: close temp failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return fmt.Errorf("sandbox: close temp %s: %w", tmpRel, err)
+	}
+
+	if err := root.Rename(tmpRel, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: rename failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return fmt.Errorf("sandbox: rename %s -> %s: %w", tmpRel, rel, err)
+	}
+
+	logging.L.Debug("sandbox: atomic write",
+		"category", cat.String(),
+		"path", path,
+		"size", len(data))
+	return nil
+}
+
+// WriteStream writes src to path. The parent directory is created
+// if necessary. The write is not atomic.
+func (s *Sandbox) WriteStream(cat Category, path string, src io.Reader) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: stream write rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(filepath.ToSlash(dir), 0755); err != nil {
+			logging.L.Error("sandbox: mkdir failed",
+				"category", cat.String(),
+				"path", path,
+				"dir", dir,
+				"err", err)
+			return fmt.Errorf("sandbox: mkdir %s: %w", dir, err)
+		}
+	}
+
+	f, err := root.Create(rel)
+	if err != nil {
+		logging.L.Error("sandbox: create failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: create %s: %w", path, err)
+	}
+	defer f.Close()
+
+	if _, err := io.Copy(f, src); err != nil {
+		logging.L.Error("sandbox: stream copy failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: write stream %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: stream wrote",
+		"category", cat.String(),
+		"path", path)
+	return nil
+}
+
+// MkdirAll creates a directory and any missing parents inside the
+// sandbox.
+func (s *Sandbox) MkdirAll(cat Category, path string, perm os.FileMode) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: mkdir rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+
+	if err := root.MkdirAll(filepath.ToSlash(rel), perm); err != nil {
+		logging.L.Error("sandbox: mkdir failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: mkdir %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: mkdir",
+		"category", cat.String(),
+		"path", path)
+	return nil
+}
+
+// Remove deletes path. If path is a directory, it must be empty.
+func (s *Sandbox) Remove(cat Category, path string) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: remove rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+
+	if err := root.Remove(rel); err != nil {
+		logging.L.Error("sandbox: remove failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: remove %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: removed",
+		"category", cat.String(),
+		"path", path)
+	return nil
+}
+
+// RemoveAll removes path and everything below it. If path resolves
+// to the root of a category, the operation is refused: removing
+// the root itself would defeat the purpose of the sandbox.
+func (s *Sandbox) RemoveAll(cat Category, path string) error {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: removeall rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return err
+	}
+	if rel == "." {
+		return errors.New("sandbox: refusing to remove a root")
+	}
+
+	if err := root.RemoveAll(rel); err != nil {
+		logging.L.Error("sandbox: removeall failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return fmt.Errorf("sandbox: removeall %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: removeall",
+		"category", cat.String(),
+		"path", path)
+	return nil
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Read operations
+// ─────────────────────────────────────────────────────────────────────────
+
+// ReadFile reads path in the given category and returns its
+// contents.
+func (s *Sandbox) ReadFile(cat Category, path string) ([]byte, error) {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: read rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, err
+	}
+
+	data, err := root.ReadFile(rel)
+	if err != nil {
+		// Read errors are common (file not found) and are logged
+		// at Debug: the caller decides whether the absence is
+		// worth reporting.
+		logging.L.Debug("sandbox: read failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, fmt.Errorf("sandbox: read %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: read",
+		"category", cat.String(),
+		"path", path,
+		"size", len(data))
+	return data, nil
+}
+
+// Stat returns file metadata for path in the given category.
+func (s *Sandbox) Stat(cat Category, path string) (os.FileInfo, error) {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: stat rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, err
+	}
+
+	info, err := root.Stat(rel)
+	if err != nil {
+		logging.L.Debug("sandbox: stat failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, fmt.Errorf("sandbox: stat %s: %w", path, err)
+	}
+
+	logging.L.Debug("sandbox: stat",
+		"category", cat.String(),
+		"path", path,
+		"size", info.Size(),
+		"mode", info.Mode())
+	return info, nil
+}

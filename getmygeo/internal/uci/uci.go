@@ -1,0 +1,215 @@
+package uci
+
+import (
+	"bufio"
+	"os"
+	"strings"
+	"time"
+
+	"getmygeo/internal/logging"
+)
+
+// List is one `config database` section.
+type List struct {
+	Section  string // label for logs: "cfg0391da" or "@database[0]"
+	Name     string
+	Enabled  bool
+	URL      string
+	OutType  string // plain | dat | srs
+	Path     string // custom target, empty means default
+	Type     string // ip | domain
+	Tag      string
+	Interval int    // minutes; 0 means use the global interval
+	Timezone string // IANA name; empty means inherit from Config
+	At       string // "HH:MM" in the list's timezone; if set, overrides Interval
+}
+
+// Config is everything the daemon needs from UCI.
+type Config struct {
+	Debug          bool
+	AutoUpdate     bool
+	UpdateOnBoot   bool
+	UpdateInterval int
+	Timezone       string
+
+	TmpDirs    []string
+	OutputDirs []string
+	ConfigDirs []string
+
+	Lists  []List
+	Groups []Group
+}
+
+// FindList returns the list with the given name, or nil.
+func (c *Config) FindList(name string) *List {
+	for i := range c.Lists {
+		if c.Lists[i].Name == name {
+			return &c.Lists[i]
+		}
+	}
+	return nil
+}
+
+// AllowedRoots returns every sandbox root in one slice.
+func (c *Config) AllowedRoots() []string {
+	var roots []string
+	roots = append(roots, c.TmpDirs...)
+	roots = append(roots, c.OutputDirs...)
+	roots = append(roots, c.ConfigDirs...)
+	return roots
+}
+
+// Load reads and parses the configuration file at path.
+//
+// A missing or unreadable file is a hard error. Everything else —
+// unknown options, malformed values — is logged and skipped,
+// because a single typo in one line should not take the daemon
+// down.
+//
+// After parsing, defaults are applied and per-list timezones are
+// resolved against the global setting, which in turn falls back to
+// the system zonename, and finally to UTC.
+func Load(path string) (*Config, error) {
+	logging.L.Debug("uci: loading config", "path", path)
+
+	cfg := &Config{}
+	if err := parseFile(path, defaultSections(), cfg); err != nil {
+		logging.L.Error("uci: read failed", "path", path, "err", err)
+		return nil, err
+	}
+	applyDefaults(cfg)
+
+	logging.L.Debug("uci: config parsed",
+		"path", path,
+		"lists", len(cfg.Lists),
+		"debug", cfg.Debug,
+		"auto_update", cfg.AutoUpdate,
+		"update_interval_min", cfg.UpdateInterval,
+		"timezone", cfg.Timezone)
+	return cfg, nil
+}
+
+// applyDefaults fills in fields the file did not set.
+//
+// Called after parsing so that "not set" is distinguishable from
+// "set to an empty value": string lists accumulate during parsing,
+// so an unset list stays nil and gets the default here.
+func applyDefaults(cfg *Config) {
+	if cfg.UpdateInterval <= 0 {
+		cfg.UpdateInterval = 1440 // 24 hours
+	}
+	if len(cfg.TmpDirs) == 0 {
+		cfg.TmpDirs = []string{"/tmp/getmygeo"}
+	}
+	if len(cfg.OutputDirs) == 0 {
+		cfg.OutputDirs = []string{"/usr/share/v2ray"}
+	}
+	if len(cfg.ConfigDirs) == 0 {
+		cfg.ConfigDirs = []string{"/etc/sing-box"}
+	}
+
+	if cfg.Timezone == "" {
+		cfg.Timezone = systemTimezone()
+	}
+	for i := range cfg.Lists {
+		if cfg.Lists[i].Timezone == "" {
+			cfg.Lists[i].Timezone = cfg.Timezone
+		}
+	}
+}
+
+// systemTimezone reads the `zonename` option from
+// /etc/config/system and returns it, or "UTC" if the file is
+// missing, unreadable, or lacks the option.
+//
+// This is a direct scan rather than a full parse: /etc/config/system
+// contains many options getmygeo does not care about, and running
+// the schema-driven parser over it would log a warning per unknown
+// key.
+func systemTimezone() string {
+	f, err := os.Open("/etc/config/system")
+	if err != nil {
+		return "UTC"
+	}
+	defer f.Close()
+
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		parts := splitArgs(strings.TrimSpace(sc.Text()))
+		if len(parts) >= 3 && parts[0] == "option" && parts[1] == "zonename" {
+			if _, err := time.LoadLocation(parts[2]); err == nil {
+				return parts[2]
+			}
+		}
+	}
+	return "UTC"
+}
+
+// Group is one `config group` section: a named bucket of lists.
+//
+// A list belongs to at most one group. Membership is by name, not
+// by section id, so a group survives a config rewrite as long as
+// the list name does not change. A list that is not a member of
+// any group has an empty group name and appears under "Ungrouped"
+// in the UI.
+type Group struct {
+	// Section is the section label for logs: "work" or
+	// "@group[0]" if the section had no name.
+	Section string
+
+	// Name is the group name shown in the UI. It equals Section
+	// when the section was named, and is empty otherwise — an
+	// unnamed group is a valid section but is not addressable
+	// from the UI.
+	Name string
+
+	// Members are the list names in this group, in the order
+	// they appeared in the config.
+	Members []string
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Helpers
+// ─────────────────────────────────────────────────────────────────────────
+
+func isTrue(v string) bool {
+	return v == "1" || v == "true" || v == "on" || v == "yes"
+}
+
+func splitComma(v string) []string {
+	raw := strings.Split(v, ",")
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, strings.TrimSuffix(p, "/"))
+		}
+	}
+	return out
+}
+
+// TargetPath returns the on-disk path of the compiled file for this
+// list, honoring the custom path option when present.
+func (l *List) TargetPath(c *Config) string {
+	base := l.Path
+	if base == "" {
+		if l.OutType == "srs" {
+			base = c.ConfigDirs[0]
+		} else {
+			base = c.OutputDirs[0]
+		}
+	}
+	base = strings.TrimSuffix(strings.TrimSuffix(base, "/"), "\\")
+
+	name := l.Name
+	if !strings.Contains(name, ".") {
+		switch l.OutType {
+		case "dat":
+			name = name + ".dat"
+		case "srs":
+			name = name + ".srs"
+		case "plain":
+			name = name + ".txt"
+		}
+	}
+	return base + "/" + name
+}

@@ -1,0 +1,503 @@
+package list
+
+import (
+	"context"
+	"sort"
+
+	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/getmygeo/app"
+	"getmygeo/internal/logging"
+	"getmygeo/internal/protocol/wireframe"
+	"getmygeo/internal/uci"
+)
+
+// Handlers holds the dependency the list namespace needs: a single
+// reference to App.
+//
+// Every command in this package reads through App — the current
+// configuration, disk metadata, sandboxed file reads. App is the
+// facade that hides the orchestrator's environment refcount and
+// the reload race from handlers.
+//
+// The struct is deliberately small. A test can build it with one
+// fake App and exercise every command.
+type Handlers struct {
+	app *app.App
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.all
+// ─────────────────────────────────────────────────────────────────────────
+
+// all enumerates the configured lists, optionally filtered, with
+// disk metadata attached.
+//
+// The disk lookup goes through App.Files rather than reading the
+// filesystem directly. That keeps this package free of I/O and
+// lets the application cache the directory scan if it ever
+// becomes worth doing.
+func (h *Handlers) all(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p ListAllPayload,
+) wireframe.Response {
+	if err := ctx.Err(); err != nil {
+		return wireframe.NewError(err)
+	}
+
+	src := h.app.Config.Lists()
+	out := make([]app.ListInfo, 0, len(src))
+
+	for _, l := range src {
+		if p.Name != "" && l.Name != p.Name {
+			continue
+		}
+
+		if fi, ok := h.app.Files.FileFor(l.Name); ok {
+			l.Exists = true
+			l.Mtime = fi.Mtime
+			l.Size = fi.Size
+		}
+
+		if !matchesFilter(p.Filter, l) {
+			continue
+		}
+		out = append(out, l)
+	}
+
+	logging.L.DebugContext(ctx, "list: enumerated",
+		"filter", p.Filter,
+		"name", p.Name,
+		"count", len(out),
+	)
+
+	return wireframe.NewData(ListAllResponse{Lists: out})
+}
+
+// matchesFilter applies the payload's Filter selector.
+//
+// An empty filter and "all" accept everything. An unknown filter
+// selects nothing: returning an error would force the caller to
+// distinguish "typo" from "no results", which the empty list is
+// unambiguous about.
+func matchesFilter(filter string, l app.ListInfo) bool {
+	switch filter {
+	case "", "all":
+		return true
+	case "enabled":
+		return l.Enabled
+	case "disabled":
+		return !l.Enabled
+	case "active":
+		return l.Exists
+	case "inactive":
+		return !l.Exists
+	default:
+		return false
+	}
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.get
+// ─────────────────────────────────────────────────────────────────────────
+
+// get returns a single list by name.
+//
+// Existence is enforced by the RequireExists validator before this
+// handler runs, so the loop below always finds a match. The branch
+// that returns "not found" exists only to keep the handler safe
+// against a future change that removes or weakens the validator.
+func (h *Handlers) get(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p ListGetPayload,
+) wireframe.Response {
+	for _, l := range h.app.Config.Lists() {
+		if l.Name != p.Name {
+			continue
+		}
+		if fi, ok := h.app.Files.FileFor(l.Name); ok {
+			l.Exists = true
+			l.Mtime = fi.Mtime
+			l.Size = fi.Size
+		}
+		return wireframe.NewData(ListGetResponse{List: l})
+	}
+	return wireframe.NewErrorf("list %q not found", p.Name)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.status
+// ─────────────────────────────────────────────────────────────────────────
+
+// status summarises the configuration as a whole.
+//
+// Intended for a dashboard header — "12 enabled, 3 disabled, 10
+// files present" — and for a quick "is anything broken?" check.
+// The per-list detail lives in list.all; this is the aggregate.
+func (h *Handlers) status(
+	ctx context.Context,
+	caller wireframe.Caller,
+	_ ListStatusPayload,
+) wireframe.Response {
+	src := h.app.Config.Lists()
+	resp := ListStatusResponse{Total: len(src)}
+
+	for _, l := range src {
+		if l.Enabled {
+			resp.Enabled++
+		} else {
+			resp.Disabled++
+		}
+		if fi, ok := h.app.Files.FileFor(l.Name); ok {
+			resp.FilesPresent++
+			if fi.Mtime > resp.LatestMtime {
+				resp.LatestMtime = fi.Mtime
+			}
+		} else {
+			resp.FilesMissing++
+		}
+	}
+
+	logging.L.DebugContext(ctx, "list: status",
+		"total", resp.Total,
+		"enabled", resp.Enabled,
+		"present", resp.FilesPresent,
+	)
+
+	return wireframe.NewData(resp)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.inspect
+// ─────────────────────────────────────────────────────────────────────────
+
+// inspect decodes a compiled file and returns the list of tags it
+// contains.
+//
+// The handler does not see a sandbox, an environment, or a
+// reference count. It asks App for bytes at a path, passes those
+// bytes to the decoder, and returns the resulting tag names.
+// Sandboxing, category selection, and reload safety are all App's
+// problem.
+//
+// The category is derived from the list's output format, mirroring
+// the rule used by pipeline deploy: srs files live in the core's
+// config tree, everything else in the output directory.
+func (h *Handlers) inspect(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p InspectPayload,
+) wireframe.Response {
+	// Locate the list and remember the fields needed to pick a
+	// reader and a decoder.
+	var (
+		target  string
+		outType string
+		typ     string
+	)
+	for _, l := range h.app.Config.Lists() {
+		if l.Name != p.Name {
+			continue
+		}
+		target = l.Target
+		outType = l.OutType
+		typ = l.Type
+		break
+	}
+	if target == "" {
+		return wireframe.NewErrorf("list %q not found", p.Name)
+	}
+
+	// Pick the reader by category. The two calls differ only in
+	// which sandbox root they use; the handler stays ignorant of
+	// the sandbox itself.
+	var (
+		data []byte
+		err  error
+	)
+	if outType == "srs" {
+		data, err = h.app.ReadConfigFile(target)
+	} else {
+		data, err = h.app.ReadOutputFile(target)
+	}
+	if err != nil {
+		logging.L.WarnContext(ctx, "list: inspect read failed",
+			"list", p.Name, "path", target, "err", err)
+		return wireframe.NewErrorf("read %s: %v", target, err)
+	}
+
+	// Decode depends on the source type. Both decoders take bytes
+	// and return a structured map; only the key set matters here.
+	var tags []string
+	if typ == "ip" {
+		sections, err := dat.DecodeGeoIPFile(data)
+		if err != nil {
+			return wireframe.NewErrorf("decode geoip: %v", err)
+		}
+		for code := range sections {
+			tags = append(tags, code)
+		}
+	} else {
+		sections, err := dat.DecodeGeositeFile(data)
+		if err != nil {
+			return wireframe.NewErrorf("decode geosite: %v", err)
+		}
+		for code := range sections {
+			tags = append(tags, code)
+		}
+	}
+	sort.Strings(tags)
+
+	logging.L.DebugContext(ctx, "list: inspected",
+		"list", p.Name,
+		"tags", len(tags),
+		"bytes", len(data),
+	)
+
+	return wireframe.NewData(InspectResponse{
+		Name: p.Name,
+		Tags: tags,
+	})
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.update / list.update_all
+// ─────────────────────────────────────────────────────────────────────────
+
+// update queues one list for update.
+//
+// The call returns immediately: the pipeline runs in the
+// background, and the client learns about progress through the
+// audit ring, polled via event.wait. This is intentional: an
+// update can take minutes, and no transport in our stack — rpcd,
+// ubus, LuCI — is happy holding a request open for that long.
+//
+// The status string distinguishes "started" from
+// "already_running" so that a UI can tell a user their click was
+// accepted versus merged into a run that was already in flight.
+// Both are successes; the orchestrator has already logged the
+// decision at the level appropriate for each case.
+func (h *Handlers) update(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p UpdatePayload,
+) wireframe.Response {
+	status := h.app.Orch.Update(caller, p.Name)
+
+	logging.L.DebugContext(ctx, "list: update",
+		"list", p.Name,
+		"status", status,
+		"caller", caller.String(),
+	)
+
+	return wireframe.NewData(UpdateResponse{Status: status})
+}
+
+// updateAll queues every enabled list for update.
+//
+// Same semantics as update, applied to the whole configuration.
+// Lists already running are counted as skipped rather than
+// rejected, so a bulk update is idempotent: calling it twice
+// while a run is in progress does not duplicate work.
+func (h *Handlers) updateAll(
+	ctx context.Context,
+	caller wireframe.Caller,
+	_ UpdateAllPayload,
+) wireframe.Response {
+	started, skipped := h.app.Orch.UpdateAll(caller)
+
+	logging.L.DebugContext(ctx, "list: update_all",
+		"started", started,
+		"skipped", skipped,
+		"caller", caller.String(),
+	)
+
+	return wireframe.NewData(UpdateAllResponse{
+		Started: started,
+		Skipped: skipped,
+	})
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.set / list.create
+// ─────────────────────────────────────────────────────────────────────────
+
+// set applies a full update to an existing list.
+func (h *Handlers) set(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p SetPayload,
+) wireframe.Response {
+	return h.applyList(ctx, caller, p, false)
+}
+
+// create adds a new list.
+func (h *Handlers) create(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p SetPayload,
+) wireframe.Response {
+	return h.applyList(ctx, caller, p, true)
+}
+
+// applyList is the shared implementation. isCreate selects
+// between AddList and ReplaceList; everything else — writing,
+// reload, response — is identical.
+//
+// Write path: Mutate loads fresh config from disk, applies the
+// mutation, encodes and writes atomically. After success, the
+// reload hook is invoked to pick up the new config in the
+// running daemon.
+//
+// Reload failure is logged but not returned as an error. The
+// file is already on disk; the daemon continuing with old
+// in-memory state is a transient mismatch, resolved on the
+// next reload or restart. Returning an error here would push
+// the user to "retry" a write that already succeeded.
+func (h *Handlers) applyList(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p SetPayload,
+	isCreate bool,
+) wireframe.Response {
+	newList := &uci.List{
+		Name:     p.Name,
+		URL:      p.URL,
+		Enabled:  p.Enabled,
+		Type:     p.Type,
+		OutType:  p.OutType,
+		Path:     p.Path,
+		Tag:      p.Tag,
+		Interval: p.Interval,
+		Timezone: p.Timezone,
+		At:       p.At,
+	}
+
+	newCfg, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
+		if isCreate {
+			if err := cfg.AddList(newList); err != nil {
+				return err
+			}
+		} else {
+			if err := cfg.ReplaceList(p.Name, newList); err != nil {
+				return err
+			}
+		}
+		// Group membership хранится в Group.Members, не в
+		// самой секции database. SetListGroup убирает из
+		// всех групп и добавляет в указанную (если непусто).
+		return cfg.SetListGroup(newList.Name, p.Group)
+	})
+	if err != nil {
+		logging.L.WarnContext(ctx, "list: apply failed",
+			"name", p.Name, "create", isCreate, "err", err)
+		return wireframe.NewError(err)
+	}
+
+	op := "set"
+	if isCreate {
+		op = "create"
+	}
+	h.reload(ctx, op, newList.Name)
+
+	info := h.buildListInfo(newCfg, newList.Name)
+
+	logging.L.InfoContext(ctx, "list: applied",
+		"name", newList.Name,
+		"create", isCreate,
+		"group", p.Group,
+		"caller", caller.String(),
+	)
+
+	return wireframe.NewData(SetResponse{List: info})
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  list.delete
+// ─────────────────────────────────────────────────────────────────────────
+
+// remove deletes a list. The target file on disk is not
+// touched: deleting a config entry and deleting its output
+// are different operations with different consequences.
+func (h *Handlers) remove(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p DeletePayload,
+) wireframe.Response {
+	_, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
+		return cfg.RemoveList(p.Name)
+	})
+	if err != nil {
+		logging.L.WarnContext(ctx, "list: delete failed",
+			"name", p.Name, "err", err)
+		return wireframe.NewError(err)
+	}
+
+	h.reload(ctx, "delete", p.Name)
+
+	logging.L.InfoContext(ctx, "list: deleted",
+		"name", p.Name,
+		"caller", caller.String(),
+	)
+
+	return wireframe.NewData(DeleteResponse{Deleted: p.Name})
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Helpers
+// ─────────────────────────────────────────────────────────────────────────
+
+// reload запускает перечитывание конфига демоном. Ошибка
+// логируется, но не возвращается: запись уже на диске,
+// повторный вызов не поможет.
+func (h *Handlers) reload(ctx context.Context, op, name string) {
+	if h.app.ReloadFn == nil {
+		return
+	}
+	if err := h.app.ReloadFn(); err != nil {
+		logging.L.ErrorContext(ctx, "list: reload failed after "+op,
+			"name", name, "err", err)
+	}
+}
+
+// buildListInfo собирает ListInfo для одной записи из свежего
+// конфига и данных о файле на диске.
+func (h *Handlers) buildListInfo(cfg *uci.Config, name string) app.ListInfo {
+	l := cfg.FindList(name)
+	if l == nil {
+		return app.ListInfo{}
+	}
+
+	var group string
+	for i := range cfg.Groups {
+		for _, m := range cfg.Groups[i].Members {
+			if m == name {
+				group = cfg.Groups[i].Name
+				break
+			}
+		}
+		if group != "" {
+			break
+		}
+	}
+
+	info := app.ListInfo{
+		Name:     l.Name,
+		Type:     l.Type,
+		Enabled:  l.Enabled,
+		URL:      l.URL,
+		Group:    group,
+		Path:     l.Path,
+		Tag:      l.Tag,
+		Interval: l.Interval,
+		Target:   l.TargetPath(cfg),
+		OutType:  l.OutType,
+	}
+	if fi, ok := h.app.Files.FileFor(name); ok {
+		info.Exists = true
+		info.Mtime = fi.Mtime
+		info.Size = fi.Size
+	}
+	return info
+}

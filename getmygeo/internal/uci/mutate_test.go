@@ -1,0 +1,150 @@
+package uci
+
+import "testing"
+
+func newConfig() *Config {
+	return &Config{
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		OutputDirs: []string{"/etc/dae"},
+		ConfigDirs: []string{"/etc/dae/config.d"},
+	}
+}
+
+func TestAddList(t *testing.T) {
+	c := newConfig()
+
+	if err := c.AddList(&List{Name: "discord", URL: "https://x"}); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if len(c.Lists) != 1 {
+		t.Fatalf("lists = %d", len(c.Lists))
+	}
+
+	// Дубль.
+	err := c.AddList(&List{Name: "discord", URL: "https://y"})
+	if err == nil {
+		t.Fatal("expected duplicate error")
+	}
+
+	// Плохое имя.
+	err = c.AddList(&List{Name: "bad name", URL: "https://x"})
+	if err == nil {
+		t.Fatal("expected invalid name error")
+	}
+
+	// Без URL.
+	err = c.AddList(&List{Name: "nourl"})
+	if err == nil {
+		t.Fatal("expected url required")
+	}
+}
+
+func TestReplaceList_Rename(t *testing.T) {
+	c := newConfig()
+	_ = c.AddList(&List{Name: "discord", URL: "https://x"})
+	_ = c.AddGroup(&Group{Name: "media"})
+	_ = c.SetListGroup("discord", "media")
+
+	if err := c.ReplaceList("discord", &List{Name: "discord-chat", URL: "https://x"}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	if c.FindList("discord") != nil {
+		t.Error("old name still present")
+	}
+	if c.FindList("discord-chat") == nil {
+		t.Error("new name not found")
+	}
+	if len(c.Groups[0].Members) != 1 || c.Groups[0].Members[0] != "discord-chat" {
+		t.Errorf("group member not updated: %v", c.Groups[0].Members)
+	}
+}
+
+func TestReplaceList_Conflict(t *testing.T) {
+	c := newConfig()
+	_ = c.AddList(&List{Name: "a", URL: "https://a"})
+	_ = c.AddList(&List{Name: "b", URL: "https://b"})
+
+	err := c.ReplaceList("a", &List{Name: "b", URL: "https://a"})
+	if err == nil {
+		t.Fatal("expected conflict error")
+	}
+}
+
+func TestRemoveList_CleansGroups(t *testing.T) {
+	c := newConfig()
+	_ = c.AddList(&List{Name: "a", URL: "https://a"})
+	_ = c.AddList(&List{Name: "b", URL: "https://b"})
+	_ = c.AddGroup(&Group{Name: "g"})
+	_ = c.SetListGroup("a", "g")
+	_ = c.SetListGroup("b", "g")
+
+	if err := c.RemoveList("a"); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+
+	if len(c.Lists) != 1 || c.Lists[0].Name != "b" {
+		t.Errorf("lists = %+v", c.Lists)
+	}
+	if len(c.Groups[0].Members) != 1 || c.Groups[0].Members[0] != "b" {
+		t.Errorf("members = %v", c.Groups[0].Members)
+	}
+}
+
+func TestSetListGroup(t *testing.T) {
+	c := newConfig()
+	_ = c.AddList(&List{Name: "x", URL: "https://x"})
+	_ = c.AddGroup(&Group{Name: "a"})
+	_ = c.AddGroup(&Group{Name: "b"})
+
+	_ = c.SetListGroup("x", "a")
+	if c.FindGroup("a").Members[0] != "x" {
+		t.Error("not in a")
+	}
+
+	_ = c.SetListGroup("x", "b")
+	if len(c.FindGroup("a").Members) != 0 {
+		t.Error("still in a")
+	}
+	if c.FindGroup("b").Members[0] != "x" {
+		t.Error("not in b")
+	}
+
+	_ = c.SetListGroup("x", "")
+	if len(c.FindGroup("b").Members) != 0 {
+		t.Error("still in b after ungrouped")
+	}
+
+	// Несуществующая группа.
+	err := c.SetListGroup("x", "nosuch")
+	if err == nil {
+		t.Fatal("expected unknown group error")
+	}
+}
+
+func TestGroupRename(t *testing.T) {
+	c := newConfig()
+	_ = c.AddGroup(&Group{Name: "media"})
+	_ = c.AddGroup(&Group{Name: "work"})
+
+	if err := c.ReplaceGroup("media", "work"); err == nil {
+		t.Fatal("expected conflict")
+	}
+	if err := c.ReplaceGroup("media", "video"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if c.FindGroup("video") == nil {
+		t.Error("renamed group not found")
+	}
+}
+
+func TestValidGroupName_NoDots(t *testing.T) {
+	// Точка запрещена в именах групп.
+	if ValidGroupName("media.tv") {
+		t.Error("dot should be rejected")
+	}
+	// В именах списков — разрешена.
+	if !ValidListName("media.tv") {
+		t.Error("dot should be allowed in list names")
+	}
+}

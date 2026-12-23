@@ -1,0 +1,62 @@
+{
+    "luci-app-getmygeo": {
+        "description": "Grant access to getmygeo UI route",
+        "read": {
+            "luci-menu": [ "admin/services/getmygeo" ]
+        }
+    },
+    "luci-app-getmygeo-read": {
+        "description": "Read-only access to getmygeo logs, lists, and metadata",
+        "read": {
+            "cgi-io": [ "exec" ],
+            "file": {
+                "/usr/libexec/rpcd/getmygeo": [ "exec" ],
+                "uci:getmygeo.limits.path_output_dir": [ "read" ],
+                "uci:getmygeo.limits.path_configs_dir": [ "read" ],
+                "uci:getmygeo.limits.path_tmp_dir": [ "read" ]
+            },
+            "ubus": {
+                "uci": [ "get", "changes", "sections" ],
+                "getmygeo": [
+                    "meta.version",
+                    "meta.methods",
+                    "meta.manifest",
+                    "meta.schema",
+                    "meta.help",
+                    "event.snapshot",
+                    "event.wait",
+                    "list.all",
+                    "list.get",
+                    "list.status",
+                    "list.help"
+                ]
+            },
+            "uci": [ "getmygeo" ]
+        }
+    },
+    "luci-app-getmygeo-write": {
+        "description": "Administrative write access to modify getmygeo configurations and daemon state",
+        "write": {
+            "ubus": {
+                "uci": [ "set", "add", "delete", "apply", "confirm", "revert" ],
+                "getmygeo": [
+                    "daemon.check",
+                    "daemon.log",
+                    "daemon.reload",
+                    "daemon.shutdown",
+                    "daemon.stats",
+                    "list.inspect",
+                    "list.update",
+                    "list.update_all",
+                    "list.set",
+                    "list.create",
+                    "list.delete",
+                    "group.create",
+                    "group.set",
+                    "group.delete"
+                ]
+            },
+            "uci": [ "getmygeo" ]
+        }
+    }
+}

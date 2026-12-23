@@ -1,0 +1,333 @@
+// lists.js — компоненты страницы списков.
+//
+// Не знает про LuCI. Возвращает HTMLElement'ы, которые LuCI
+// вставляет в свою разметку, а standalone — в body напрямую.
+//
+// Зависимости:
+//   - h() из ./h.js — вместо E();
+//   - formatSize/formatTs из ../core/format.js;
+//   - groupLists из ../core/groups.js;
+//   - _() — глобальная функция перевода. LuCI её определяет;
+//     standalone должен предоставить заглушку или свой словарь.
+
+import { h } from './h.js';
+import { formatSize, formatTs } from '../core/format.js';
+import { groupLists } from '../core/groups.js';
+
+// ─── Дашборд одного типа ────────────────────────────────────
+
+function dashboardBody(lists) {
+    if (lists.length === 0) {
+        return h('p', { 'class': 'gmg-dashboard__empty' }, _('None'));
+    }
+    return h('div',
+        { 'class': 'gmg-dashboard__body' },
+        lists.map(renderTile));
+}
+
+function renderDashboard(type, lists) {
+    var title = type === 'ip' ? _('IP') : _('Domain');
+    return h('div', { 'class': 'gmg-dashboard' }, [
+        h('div', { 'class': 'gmg-dashboard__title' }, title),
+        dashboardBody(lists),
+    ]);
+}
+
+// ─── Плитка одного списка ───────────────────────────────────
+
+function renderTile(list) {
+    var stateClass = list.enabled
+        ? 'gmg-tile__state--on'
+        : 'gmg-tile__state--off';
+    var stateText = list.enabled ? _('Active') : _('Disabled');
+
+    var filterClass = list.enabled
+        ? 'gmg-tile--enabled'
+        : 'gmg-tile--disabled';
+
+    var size = formatSize(list.size);
+    var mtimeText = formatTs(list.mtime);
+    var hasMtime = mtimeText !== null;
+    var mtime = hasMtime ? mtimeText : _('Never');
+    var mtimeClass = hasMtime
+        ? 'gmg-tile__mtime'
+        : 'gmg-tile__mtime gmg-tile__mtime--never';
+
+    var tile = h('div', {
+        'class': 'gmg-tile ' + filterClass,
+        'data-gmg-subscribe': 'list.update list.delete list.update_all',
+        'data-gmg-payload-name': list.name,
+    }, [
+        h('div', { 'class': 'gmg-tile__head' }, [
+            h('span', { 'class': 'gmg-tile__name' }, list.name),
+            h('div', { 'class': 'gmg-tile__actions' }, [
+                h('button', {
+                    'class': 'cbi-button gmg-btn',
+                    'data-gmg-tag': 'update',
+                    'data-gmg-complete': 'success:deploy',
+                }, _('Update')),
+                h('button', {
+                    'class': 'cbi-button gmg-btn',
+                    'data-gmg-ui': 'edit',
+                }, _('Edit')),
+                h('button', {
+                    'class': 'cbi-button gmg-btn gmg-btn--danger',
+                    'data-gmg-tag': 'delete',
+                    'data-gmg-complete': 'success',
+                }, _('Del')),
+            ]),
+        ]),
+        h('div', { 'class': 'gmg-tile__info' }, [
+            h('span', { 'class': 'gmg-tile__label' }, _('URL')),
+            h('span', { 'class': 'gmg-tile__value' }, list.url || '—'),
+            h('span', { 'class': 'gmg-tile__label' }, _('Target')),
+            h('span', { 'class': 'gmg-tile__value' }, list.target || '—'),
+        ]),
+        h('div', { 'class': 'gmg-tile__divider' }),
+        h('div', { 'class': 'gmg-tile__foot' }, [
+            h('span', { 'class': 'gmg-tile__size' }, size),
+            h('span', { 'class': 'gmg-tile__state-date' }, [
+                h('span', {
+                    'class': 'gmg-tile__state ' + stateClass,
+                }, stateText),
+                h('span', { 'class': 'gmg-tile__sep' }, '·'),
+                h('span', { 'class': mtimeClass }, mtime),
+            ]),
+        ]),
+    ]);
+
+    tile.addEventListener('gmg:event', onTileEvent);
+
+    // Реакция на успешный ack RPC-вызова. list.delete —
+    // единственный случай здесь: тайл удаляет себя сам.
+    // list.update не обрабатывается: его визуальная реакция
+    // идёт через gmg:event от поллера, а ack лишь фиксирует,
+    // что запрос принят.
+    tile.addEventListener('gmg:applied', function (ev) {
+        var detail = ev.detail;
+        if (detail.tag === 'list.delete' &&
+            detail.payload.name === list.name) {
+            tile.remove();
+        }
+    });
+
+    return tile;
+}
+
+function onTileEvent(ev) {
+    var el = ev.currentTarget;
+    var event = ev.detail;
+
+    var okClass = 'gmg-tile--flash-ok';
+    var errClass = 'gmg-tile--flash-err';
+
+    if (event.state === 'success') {
+        el.classList.remove(errClass);
+        el.classList.remove(okClass);
+        void el.offsetWidth;
+        el.classList.add(okClass);
+        setTimeout(function () {
+            el.classList.remove(okClass);
+        }, 1800);
+    } else if (event.state === 'failure') {
+        el.classList.remove(okClass);
+        el.classList.remove(errClass);
+        void el.offsetWidth;
+        el.classList.add(errClass);
+        setTimeout(function () {
+            el.classList.remove(errClass);
+        }, 1800);
+    }
+}
+
+// ─── Секция группы ──────────────────────────────────────────
+
+function renderSection(section) {
+    var title = section.name || _('Ungrouped');
+
+    var attrs = { 'class': 'gmg-section' };
+    if (section.name) {
+        // Маркер для пересчёта summary: секция «Ungrouped» не
+        // считается группой.
+        attrs['data-gmg-named'] = '';
+    }
+
+    var el = h('div', attrs, [
+        h('div', { 'class': 'gmg-section__head' }, [
+            h('h3', { 'class': 'gmg-section__title' }, title),
+        ]),
+        h('div', { 'class': 'gmg-section__body' }, [
+            renderDashboard('ip', section.ip),
+            renderDashboard('domain', section.domain),
+        ]),
+    ]);
+
+    if (section.name) {
+        el.addEventListener('gmg:applied', function (ev) {
+            var detail = ev.detail;
+            if (detail.tag === 'group.delete' &&
+                detail.payload.name === section.name) {
+                el.remove();
+            }
+        });
+    }
+
+    return el;
+}
+
+// ─── Сводка ─────────────────────────────────────────────────
+
+// createSummary возвращает компонент сводки: элемент для
+// вставки в шапку и функцию update, которая перерисовывает
+// содержимое.
+//
+// Сводка обновляется после list.delete и group.delete, потому
+// что числа в ней — единственное место, где изменение видно
+// вне конкретной плитки или секции.
+function createSummary() {
+    var el = h('div', { 'class': 'gmg-page__summary' });
+
+    function update(counts) {
+        el.innerHTML = '';
+        var parts = [];
+
+        parts.push(h('button', {
+            'type': 'button',
+            'class': 'gmg-summary__item gmg-summary__item--active',
+            'data-gmg-ui': 'filter',
+            'data-gmg-payload-filter': 'all',
+        }, [
+            h('b', {}, String(counts.total)),
+            counts.total === 1 ? _(' list') : _(' lists'),
+        ]));
+
+        parts.push(h('span', { 'class': 'gmg-summary__sep' }, '·'));
+
+        parts.push(h('button', {
+            'type': 'button',
+            'class': 'gmg-summary__item',
+            'data-gmg-ui': 'filter',
+            'data-gmg-payload-filter': 'enabled',
+        }, [
+            h('b', {}, String(counts.enabled)),
+            _(' enabled'),
+        ]));
+
+        if (counts.groups > 0) {
+            parts.push(h('span', { 'class': 'gmg-summary__sep' }, '·'));
+            parts.push(h('span', { 'class': 'gmg-summary__stat' }, [
+                h('b', {}, String(counts.groups)),
+                counts.groups === 1 ? _(' group') : _(' groups'),
+            ]));
+        }
+
+        parts.forEach(function (p) { el.appendChild(p); });
+    }
+
+    return { el: el, update: update };
+}
+
+// countFromDom пересчитывает сводку по текущему состоянию
+// DOM. Единственный источник правды после изменения — DOM
+// без удалённых узлов, потому что ни модель, ни серверный
+// снимок локально не обновляются.
+function countFromDom(root) {
+    var tiles = root.querySelectorAll('.gmg-tile');
+    var total = tiles.length;
+    var enabled = 0;
+    for (var i = 0; i < tiles.length; i++) {
+        if (tiles[i].classList.contains('gmg-tile--enabled')) enabled++;
+    }
+
+    var named = root.querySelectorAll('.gmg-section[data-gmg-named]');
+
+    return {
+        total: total,
+        enabled: enabled,
+        groups: named.length,
+    };
+}
+
+// ─── Страница ───────────────────────────────────────────────
+
+export function renderPage(resp) {
+    var lists = (resp && resp.data && resp.data.lists) || [];
+    var sections = groupLists(lists);
+
+    if (sections.length === 0) {
+        return h('div', {
+            'class': 'cbi-map gmg-page',
+            'data-gmg-root': '',
+            'data-gmg-dashboard': 'list',
+            'data-gmg-filter': 'all',
+        }, [
+            h('div', { 'class': 'gmg-page__head' }, [
+                h('h2', { 'class': 'gmg-page__title' }, _('GetMyGeo Lists')),
+                h('div', { 'class': 'gmg-page__head-actions' }, [
+                    h('button', {
+                        'class': 'cbi-button cbi-button-neutral gmg-btn gmg-btn--info gmg-page__edit-btn',
+                        'data-gmg-ui': 'edit-groups',
+                    }, _('Edit groups')),
+                ]),
+            ]),
+            h('p', { 'style': 'opacity:.6;' }, _('No lists configured.')),
+        ]);
+    }
+
+    var summary = createSummary();
+
+    var enabled = 0;
+    for (var i = 0; i < lists.length; i++) {
+        if (lists[i].enabled) enabled++;
+    }
+    var namedGroups = 0;
+    for (var j = 0; j < sections.length; j++) {
+        if (sections[j].name) namedGroups++;
+    }
+    summary.update({
+        total: lists.length,
+        enabled: enabled,
+        groups: namedGroups,
+    });
+
+    var root = h('div', {
+        'class': 'cbi-map gmg-page',
+        'data-gmg-root': '',
+        'data-gmg-dashboard': 'list',
+        'data-gmg-filter': 'all',
+    }, [
+        h('div', { 'class': 'gmg-page__head' }, [
+            h('h2', { 'class': 'gmg-page__title' }, _('GetMyGeo Lists')),
+            h('div', { 'class': 'gmg-page__head-actions' }, [
+                summary.el,
+                h('button', {
+                    'class': 'cbi-button cbi-button-neutral gmg-btn gmg-btn--info gmg-page__edit-btn',
+                    'data-gmg-ui': 'edit-groups',
+                }, _('Edit groups')),
+            ]),
+        ]),
+        h('div', { 'class': 'gmg-sections' }, sections.map(renderSection)),
+    ]);
+
+    // Слушаем gmg:applied на корне. Событие всплыло сюда от
+    // кнопки внутри плитки, значит изменения в DOM уже
+    // применены (плитка себя удалила, если это было list.delete).
+    // Пересчитываем сводку по факту — что осталось в DOM,
+    // то и показываем.
+    //
+    // setTimeout(0) — порядок срабатывания слушателей вдоль
+    // пути всплытия не определён; к моменту нашей функции
+    // плитка должна уже исчезнуть, и микротаск это гарантирует.
+    root.addEventListener('gmg:applied', function (ev) {
+        var tag = ev.detail.tag;
+        if (tag !== 'list.delete' && tag !== 'list.create' &&
+            tag !== 'group.delete' && tag !== 'group.create') {
+            return;
+        }
+        setTimeout(function () {
+            summary.update(countFromDom(root));
+        }, 0);
+    });
+
+    return root;
+}

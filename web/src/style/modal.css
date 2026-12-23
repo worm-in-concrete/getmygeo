@@ -1,0 +1,181 @@
+/* Универсальная модалка: секции, сетка полей, toggle, ошибки. */
+
+/* Модалка шире стандартной LuCI, но не «во весь экран».
+ * width задаёт целевой размер, max-width — предохранитель
+ * на узких экранах. Без width LuCI-тема сама решит, что
+ * модалка должна тянуться, и min-width её не остановит. */
+.modal:has(.gmg-modal__body) {
+    width: 760px;
+    max-width: 94vw;
+}
+
+.gmg-modal__body {
+    max-height: 75vh;
+    overflow-y: auto;
+    padding-right: 4px;
+}
+
+/* Секции формы. Каждая — блок с заголовком и своей сеткой
+ * полей. Заголовок приглушён, отделён линией — тот же приём,
+ * что в заголовке группы на странице, для визуальной
+ * согласованности. */
+.gmg-modal__section {
+    margin-bottom: 22px;
+}
+
+.gmg-modal__section:last-child {
+    margin-bottom: 0;
+}
+
+.gmg-modal__section-title {
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    opacity: 0.5;
+    margin-bottom: 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border-color, #333);
+}
+
+.gmg-modal__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px 16px;
+    align-items: start;
+}
+
+.gmg-modal__error {
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--gmg-color-err-bg);
+    color: var(--gmg-color-err-fg);
+    font-size: 12px;
+    margin-bottom: 12px;
+}
+
+/* ─── Поля ─────────────────────────────────────────────── */
+
+.gmg-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.gmg-field--full { grid-column: 1 / -1; }
+
+.gmg-field__label {
+    font-size: 12px;
+    opacity: 0.7;
+}
+
+.gmg-field__input {
+    width: 100%;
+    height: 34px;
+    box-sizing: border-box;
+}
+
+.gmg-field__error {
+    color: var(--gmg-color-err-fg);
+    font-size: 11px;
+    min-height: 14px;
+    margin-top: 2px;
+}
+
+.gmg-field__help {
+    font-size: 11px;
+    color: var(--gmg-color-muted);
+    opacity: 0.7;
+}
+
+/* ─── Toggle ───────────────────────────────────────────── */
+
+/* Обёртка toggle. Высота совпадает с .gmg-field__input
+ * (34px) — это выравнивает переключатель по одной линии
+ * с текстовыми полями в той же строке. */
+.gmg-toggle-wrap {
+    height: 34px;
+    display: flex;
+    align-items: center;
+}
+
+/* Переключатель состояния. Красный в покое, зелёный при
+ * включении — те же цвета, что у статуса в плитке. */
+.gmg-toggle {
+    position: relative;
+    display: inline-block;
+    width: 42px;
+    height: 22px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.gmg-toggle input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+    position: absolute;
+}
+
+.gmg-toggle__slider {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    background-color: var(--gmg-color-err-bg);
+    border: 1px solid var(--gmg-color-err-border);
+    border-radius: 22px;
+    transition: background-color 0.2s ease,
+                border-color 0.2s ease;
+}
+
+.gmg-toggle__slider::before {
+    content: '';
+    position: absolute;
+    height: 16px;
+    width: 16px;
+    left: 2px;
+    bottom: 2px;
+    background-color: var(--gmg-color-err-fg);
+    border-radius: 50%;
+    transition: transform 0.2s ease,
+                background-color 0.2s ease;
+}
+
+.gmg-toggle input:checked + .gmg-toggle__slider {
+    background-color: var(--gmg-color-ok-bg);
+    border-color: var(--gmg-color-ok-border);
+}
+
+.gmg-toggle input:checked + .gmg-toggle__slider::before {
+    transform: translateX(20px);
+    background-color: var(--gmg-color-ok-fg);
+}
+
+/* ─── Узкий экран ──────────────────────────────────────── */
+
+/* На узких экранах модалка занимает почти весь вьюпорт,
+ * сетка сворачивается в одну колонку явно (а не полагается
+ * на auto-fit), отступы уменьшены, чтобы форма не уезжала
+ * за нижний край раньше, чем закончится содержимое. */
+@media (max-width: 820px) {
+    .modal:has(.gmg-modal__body) {
+        width: auto;
+        max-width: 96vw;
+    }
+
+    .gmg-modal__body {
+        max-height: 85vh;
+        padding-right: 0;
+    }
+
+    .gmg-modal__section {
+        margin-bottom: 16px;
+    }
+
+    .gmg-modal__grid {
+        grid-template-columns: 1fr;
+        gap: 10px;
+    }
+}

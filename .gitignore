@@ -1,0 +1,40 @@
+# Бэкапы и временные папки/файлы
+getmygeo.bak/
+.tmp/
+*.bak
+*.tmp
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Скомпилированные артефакты (Go и Webpack)
+dist/
+bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Секреты и локальные конфиги
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Node / Web зависимости и кэши
+node_modules/
+build/
+out/
+.cache/
+*.tsbuildinfo
+
+# Логи и IDE
+*.log
+npm-debug.log*
+.vscode/
+.idea/
