@@ -36,7 +36,7 @@ func EncodeMihomoYAML(r io.Reader, w io.Writer, behavior string) (canonical.Stat
 	}
 
 	var stats canonical.Stats
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		cr, ok, err := canonical.ParseLine(line)
 		if err != nil {
 			return fmt.Errorf("mihomo line %d: %w", lineNum, err)
@@ -82,6 +82,9 @@ func EncodeMihomoYAML(r io.Reader, w io.Writer, behavior string) (canonical.Stat
 					item = "IP-CIDR6," + p.String()
 				}
 				stats.CIDRs++
+			case canonical.KindRegexp:
+				stats.SkippedInvalid++
+				return nil
 			default:
 				return nil
 			}
@@ -115,7 +118,7 @@ func DecodeMihomoYAML(r io.Reader, w io.Writer) (canonical.Stats, error) {
 	var stats canonical.Stats
 	inPayload := false
 
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			return nil
@@ -212,11 +215,44 @@ func quoteYAMLSingle(s string) string {
 
 func unquoteYAML(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	if len(s) >= 2 && s[0] == '\'' {
+		for i := 1; i < len(s); i++ {
+			if s[i] == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+					continue
+				}
+				return strings.ReplaceAll(s[1:i], "''", "'")
+			}
+		}
+		return s
 	}
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return s[1 : len(s)-1]
+	if len(s) >= 2 && s[0] == '"' {
+		var b strings.Builder
+		b.Grow(len(s))
+		for i := 1; i < len(s); i++ {
+			c := s[i]
+			if c == '\\' && i+1 < len(s) {
+				i++
+				switch s[i] {
+				case '"', '\\', '/':
+					b.WriteByte(s[i])
+				case 'n':
+					b.WriteByte('\n')
+				case 't':
+					b.WriteByte('\t')
+				default:
+					b.WriteByte('\\')
+					b.WriteByte(s[i])
+				}
+				continue
+			}
+			if c == '"' {
+				return b.String()
+			}
+			b.WriteByte(c)
+		}
+		return s
 	}
 	if idx := strings.Index(s, " #"); idx >= 0 {
 		s = strings.TrimSpace(s[:idx])

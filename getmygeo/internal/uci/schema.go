@@ -110,6 +110,8 @@ func defaultSections() []SectionSpec {
 				{Key: "retries", Kind: KindInt, Path: "Retries", Min: 0, Max: 10},
 				{Key: "max_download_mb", Kind: KindInt, Path: "MaxDownloadMB", Min: 1},
 				{Key: "max_drop_pct", Kind: KindInt, Path: "MaxDropPct", Min: 1, Max: 99},
+				{Key: "chunk_mem_mb", Kind: KindInt, Path: "ChunkMemMB", Min: 1, Max: 2048},
+				{Key: "max_tmp_mb", Kind: KindInt, Path: "MaxTmpMB", Min: 0},
 			},
 		},
 		{

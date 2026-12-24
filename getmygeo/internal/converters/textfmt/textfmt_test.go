@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"getmygeo/internal/sandbox"
 )
 
 func TestSingBoxJSONRoundTrip(t *testing.T) {
@@ -173,5 +175,104 @@ func TestMihomoYAMLRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(domOut.String(), "'+.example.com'") || !strings.Contains(domOut.String(), "'api.example.org'") {
 		t.Fatalf("unexpected domain yaml:\n%s", domOut.String())
+	}
+
+	// Test escaped double quotes and trailing comments after quotes.
+	yamlEsc := strings.Join([]string{
+		"payload:",
+		`  - "DOMAIN-SUFFIX,a.example" # trailing comment`,
+		`  - "DOMAIN-REGEX,^foo\\.bar$"`,
+		`  - 'DOMAIN,b.example' # single quoted`,
+	}, "\n") + "\n"
+	var escOut bytes.Buffer
+	if _, err := DecodeMihomoYAML(strings.NewReader(yamlEsc), &escOut); err != nil {
+		t.Fatalf("DecodeMihomoYAML escaped: %v", err)
+	}
+	wantEsc := "domain:a.example\nregexp:^foo\\.bar$\nfull:b.example\n"
+	if escOut.String() != wantEsc {
+		t.Fatalf("mihomo escaped mismatch:\ngot:\n%s\nwant:\n%s", escOut.String(), wantEsc)
+	}
+}
+
+func TestSingBoxJSONStreamParityAndDecodeEdges(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer sb.Close()
+
+	input := strings.Join([]string{
+		"full:api.example.com",
+		"domain:example.org",
+		"keyword:tracker",
+		`regexp:^ad\..*\.net$`,
+		"cidr:10.0.0.0/24",
+		"cidr:2001:db8::/32",
+	}, "\n") + "\n"
+
+	var ref, streamed bytes.Buffer
+	refStats, err := EncodeSingBoxJSON(strings.NewReader(input), &ref, 3)
+	if err != nil {
+		t.Fatalf("EncodeSingBoxJSON: %v", err)
+	}
+	stStats, err := EncodeSingBoxJSONStream(sb, dir, strings.NewReader(input), &streamed, 3)
+	if err != nil {
+		t.Fatalf("EncodeSingBoxJSONStream: %v", err)
+	}
+	if stStats != refStats {
+		t.Fatalf("stats mismatch: got %+v, want %+v", stStats, refStats)
+	}
+	if streamed.String() != ref.String() {
+		t.Fatalf("streamed JSON mismatch:\ngot:\n%s\nwant:\n%s", streamed.String(), ref.String())
+	}
+
+	// Single-string rule fields and unknown nested objects/arrays.
+	edgeJSON := `{
+		"version": 2,
+		"unknown_meta": {"nested": [1, 2, {"k": "v"}]},
+		"rules": [
+			{
+				"domain": "one.example",
+				"domain_suffix": ["sub.example"],
+				"ignored_arr": ["a", "b"],
+				"ip_cidr": "192.0.2.0/24"
+			}
+		]
+	}`
+	var dec bytes.Buffer
+	if _, err := DecodeSingBoxJSON(strings.NewReader(edgeJSON), &dec); err != nil {
+		t.Fatalf("DecodeSingBoxJSON edge: %v", err)
+	}
+	wantDec := "full:one.example\ndomain:sub.example\ncidr:192.0.2.0/24\n"
+	if dec.String() != wantDec {
+		t.Fatalf("edge decoded:\ngot:\n%s\nwant:\n%s", dec.String(), wantDec)
+	}
+
+	if _, err := DecodeSingBoxJSON(strings.NewReader(`{"version":2,"rules":[]} trailing`), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected error for trailing JSON token")
+	}
+}
+
+func TestEncodeNftablesFromSorted(t *testing.T) {
+	sorted := "cidr:10.0.0.0/23\ncidr:192.0.2.1/32\ncidr:2001:db8::/32\n"
+	var out bytes.Buffer
+	st, err := EncodeNftablesFromSorted(strings.NewReader(sorted), &out, "vpn")
+	if err != nil {
+		t.Fatalf("EncodeNftablesFromSorted: %v", err)
+	}
+	if st.CIDRs != 3 || st.Total != 3 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if !strings.Contains(out.String(), "set vpn_v4") || !strings.Contains(out.String(), "set vpn_v6") {
+		t.Fatalf("missing v4/v6 sets:\n%s", out.String())
+	}
+
+	var decoded bytes.Buffer
+	if _, err := DecodeNftables(&out, &decoded); err != nil {
+		t.Fatalf("DecodeNftables: %v", err)
+	}
+	if decoded.String() != sorted {
+		t.Fatalf("round-trip mismatch:\ngot:\n%s\nwant:\n%s", decoded.String(), sorted)
 	}
 }

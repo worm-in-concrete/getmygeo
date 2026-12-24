@@ -390,6 +390,7 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 		Config:   cfg,
 		Sandbox:  env.Sandbox,
 		Scratch:  env.Scratch,
+		Budget:   env.Budget,
 		Force:    opts.Force,
 		Meta:     metaSnap,
 		Progress: o.progressFn(ctx, name, caller),

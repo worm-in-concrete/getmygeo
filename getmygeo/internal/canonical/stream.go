@@ -148,7 +148,7 @@ func MergeStreams(sources []io.Reader, w io.Writer, opts Options) (Stats, error)
 		if src == nil {
 			continue
 		}
-		if err := scanLines(src, func(lineNum int, line string) error {
+		if err := ScanLines(src, func(lineNum int, line string) error {
 			rule, ok, err := ParseLine(line)
 			if err != nil {
 				if opts.SkipBad {
@@ -252,7 +252,7 @@ func SplitStream(r io.Reader, domainW, ipW io.Writer, opts Options) (Stats, erro
 		return target.WriteByte('\n')
 	}
 
-	if err := scanLines(r, func(lineNum int, line string) error {
+	if err := ScanLines(r, func(lineNum int, line string) error {
 		rule, ok, err := ParseLine(line)
 		if err != nil {
 			if opts.SkipBad {
@@ -355,9 +355,9 @@ func dedupExactPrefixes(in []netip.Prefix) []netip.Prefix {
 	return out
 }
 
-// scanLines reads lines of arbitrary length without buffering the whole
+// ScanLines reads lines of arbitrary length without buffering the whole
 // input in memory.
-func scanLines(r io.Reader, fn func(lineNum int, line string) error) error {
+func ScanLines(r io.Reader, fn func(lineNum int, line string) error) error {
 	br := bufio.NewReaderSize(r, 32*1024)
 	lineNum := 0
 	for {
