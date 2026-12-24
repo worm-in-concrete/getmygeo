@@ -273,3 +273,50 @@ func TestEncode_RetriesZeroPreserved(t *testing.T) {
 		t.Errorf("Retries = %d, want 0", got.Retries)
 	}
 }
+
+func TestEncode_Phase3Options(t *testing.T) {
+	cfg := &Config{
+		MaxDropPct: 85,
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		Lists: []List{
+			{
+				Name:       "ru-merged",
+				URL:        "https://example.com/a.txt",
+				Sources:    []string{"https://example.com/b.txt", "https://example.com/c.dat"},
+				SelectTag:  "category-ru",
+				AttrFilter: []string{"@cn", "@-ads"},
+				Include:    []string{"full:keep.example", "cidr:10.0.0.0/24"},
+				Exclude:    []string{"domain:drop.example"},
+				Aggregate:  true,
+				SplitMode:  "domain",
+				Enabled:    true,
+				Type:       "domain",
+				OutType:    "plain",
+			},
+		},
+	}
+
+	got := roundTrip(t, cfg)
+	if got.MaxDropPct != 85 {
+		t.Errorf("MaxDropPct = %d, want 85", got.MaxDropPct)
+	}
+	l := got.FindList("ru-merged")
+	if l == nil {
+		t.Fatal("ru-merged missing")
+	}
+	if len(l.Sources) != 2 || l.Sources[1] != "https://example.com/c.dat" {
+		t.Errorf("Sources = %v", l.Sources)
+	}
+	if l.SelectTag != "category-ru" || !l.Aggregate || l.SplitMode != "domain" {
+		t.Errorf("unexpected scalar Phase 3 fields: %+v", l)
+	}
+	if len(l.AttrFilter) != 2 || l.AttrFilter[1] != "@-ads" {
+		t.Errorf("AttrFilter = %v", l.AttrFilter)
+	}
+	if len(l.Include) != 2 || l.Include[1] != "cidr:10.0.0.0/24" {
+		t.Errorf("Include = %v", l.Include)
+	}
+	if len(l.Exclude) != 1 || l.Exclude[0] != "domain:drop.example" {
+		t.Errorf("Exclude = %v", l.Exclude)
+	}
+}

@@ -394,14 +394,29 @@ func (h *Handlers) applyList(
 				return err
 			}
 		} else {
-			// Preserve advanced fetch options configured in UCI when
-			// editing basic fields via list.set.
+			// Preserve advanced fetch and pipeline options configured in
+			// UCI when editing basic fields via list.set.
 			if existing := cfg.FindList(p.Name); existing != nil {
 				newList.Proxy = existing.Proxy
 				newList.UserAgent = existing.UserAgent
 				if len(existing.Headers) > 0 {
 					newList.Headers = append([]string(nil), existing.Headers...)
 				}
+				if len(existing.Sources) > 0 {
+					newList.Sources = append([]string(nil), existing.Sources...)
+				}
+				newList.SelectTag = existing.SelectTag
+				if len(existing.AttrFilter) > 0 {
+					newList.AttrFilter = append([]string(nil), existing.AttrFilter...)
+				}
+				if len(existing.Include) > 0 {
+					newList.Include = append([]string(nil), existing.Include...)
+				}
+				if len(existing.Exclude) > 0 {
+					newList.Exclude = append([]string(nil), existing.Exclude...)
+				}
+				newList.Aggregate = existing.Aggregate
+				newList.SplitMode = existing.SplitMode
 			}
 			if err := cfg.ReplaceList(p.Name, newList); err != nil {
 				return err

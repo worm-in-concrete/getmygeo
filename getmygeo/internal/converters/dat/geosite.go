@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -117,74 +118,90 @@ func parseGeositeFile(
 	visited[path] = true
 	defer delete(visited, path)
 
-	data, err := sb.ReadFile(cat, path)
+	f, err := sb.Open(cat, path)
 	if err != nil {
 		return err
 	}
+	defer f.Close()
 
 	logging.L.Debug("dat: reading geosite file",
 		"path", path, "code", code,
-		"bytes", len(data), "filtered", attrFilter != nil)
+		"filtered", attrFilter != nil)
 
 	dir := filepath.Dir(path)
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	br := bufio.NewReaderSize(f, 32*1024)
 	lineNum := 0
 
-	for sc.Scan() {
-		lineNum++
-		line := strings.TrimRight(sc.Text(), "\r")
-		if idx := strings.Index(line, "#"); idx >= 0 {
-			line = line[:idx]
-		}
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
+	for {
+		raw, err := br.ReadString('\n')
+		if len(raw) > 0 {
+			lineNum++
+			line := strings.TrimRight(raw, "\r\n")
+			line = stripGeositeComment(strings.TrimSpace(line))
+			line = strings.TrimSpace(line)
+			if line != "" {
+				fields := strings.Fields(line)
+				head := fields[0]
 
-		fields := strings.Fields(line)
-		head := fields[0]
-
-		// include:file [@attr @-attr ...]
-		if strings.HasPrefix(head, "include:") {
-			inc := strings.TrimPrefix(head, "include:")
-			incPath := filepath.Join(dir, inc)
-			incFilter := parseIncludeFilter(fields[1:])
-			logging.L.Debug("dat: include",
-				"from", path, "to", incPath)
-			if err := parseGeositeFile(sb, cat, incPath, code, incFilter, sections, visited); err != nil {
-				return fmt.Errorf("line %d: %w", lineNum, err)
+				// include:file [@attr @-attr ...]
+				if strings.HasPrefix(head, "include:") {
+					inc := strings.TrimPrefix(head, "include:")
+					incPath := filepath.Join(dir, inc)
+					incFilter := parseIncludeFilter(fields[1:])
+					logging.L.Debug("dat: include",
+						"from", path, "to", incPath)
+					if ierr := parseGeositeFile(sb, cat, incPath, code, incFilter, sections, visited); ierr != nil {
+						return fmt.Errorf("line %d: %w", lineNum, ierr)
+					}
+				} else {
+					rule, rerr := parseDomainRule(head, fields[1:])
+					if rerr != nil {
+						return fmt.Errorf("line %d: %w", lineNum, rerr)
+					}
+					if attrFilter == nil || matchAttrFilter(rule.Attrs, attrFilter) {
+						// Affiliation markers (&list) fan one rule out into
+						// several sections. The primary code is always included.
+						targets := []string{code}
+						for _, tok := range fields[1:] {
+							if strings.HasPrefix(tok, "&") {
+								targets = append(targets,
+									strings.ToUpper(strings.TrimPrefix(tok, "&")))
+							}
+						}
+						for _, t := range targets {
+							sections[t] = append(sections[t], rule)
+						}
+					}
+				}
 			}
-			continue
 		}
-
-		rule, err := parseDomainRule(head, fields[1:])
+		if err == io.EOF {
+			return nil
+		}
 		if err != nil {
-			return fmt.Errorf("line %d: %w", lineNum, err)
+			return fmt.Errorf("read error: %w", err)
 		}
+	}
+}
 
-		if attrFilter != nil && !matchAttrFilter(rule.Attrs, attrFilter) {
-			continue
-		}
-
-		// Affiliation markers (&list) fan one rule out into
-		// several sections. The primary code is always included.
-		targets := []string{code}
-		for _, f := range fields[1:] {
-			if strings.HasPrefix(f, "&") {
-				targets = append(targets,
-					strings.ToUpper(strings.TrimPrefix(f, "&")))
+// stripGeositeComment removes inline '#' comments while preserving '#'
+// inside regexp: patterns unless preceded by whitespace.
+func stripGeositeComment(line string) string {
+	if strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if strings.HasPrefix(line, "regexp:") {
+		for i := 1; i < len(line); i++ {
+			if line[i] == '#' && (line[i-1] == ' ' || line[i-1] == '\t') {
+				return line[:i]
 			}
 		}
-		for _, t := range targets {
-			sections[t] = append(sections[t], rule)
-		}
+		return line
 	}
-
-	if err := sc.Err(); err != nil {
-		return fmt.Errorf("read error: %w", err)
+	if idx := strings.IndexByte(line, '#'); idx >= 0 {
+		return line[:idx]
 	}
-	return nil
+	return line
 }
 
 // parseIncludeFilter turns the tail of an include: directive into a
@@ -533,5 +550,92 @@ func WriteGeositePlain(sections GeositeSections, outPath, tag string, sb *sandbo
 		"tag", tag,
 		"rules", len(rules),
 		"bytes", b.Len())
+	return nil
+}
+
+// WriteGeositeCanonical streams one decoded section as canonical plain
+// text ("keyword:", "regexp:", "domain:", "full:") preserving sorted
+// true attributes ("@cn", "@ads") for downstream canonical filtering.
+func WriteGeositeCanonical(sections GeositeSections, outPath, tag string, sb *sandbox.Sandbox) error {
+	rules, ok := sections[strings.ToUpper(tag)]
+	if !ok {
+		return fmt.Errorf("tag %q not found in .dat", tag)
+	}
+
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		bw := bufio.NewWriterSize(pw, 32*1024)
+		var attrs []string
+		for _, r := range rules {
+			var prefix string
+			switch r.Type {
+			case TypePlain:
+				prefix = "keyword:"
+			case TypeRegex:
+				prefix = "regexp:"
+			case TypeDomain:
+				prefix = "domain:"
+			case TypeFull:
+				prefix = "full:"
+			default:
+				continue
+			}
+			if _, err := bw.WriteString(prefix); err != nil {
+				_ = pw.CloseWithError(err)
+				errCh <- err
+				return
+			}
+			if _, err := bw.WriteString(r.Value); err != nil {
+				_ = pw.CloseWithError(err)
+				errCh <- err
+				return
+			}
+			if len(r.Attrs) > 0 {
+				attrs = attrs[:0]
+				for k, v := range r.Attrs {
+					if v && k != "" {
+						attrs = append(attrs, k)
+					}
+				}
+				sort.Strings(attrs)
+				for _, a := range attrs {
+					if _, err := bw.WriteString(" @"); err != nil {
+						_ = pw.CloseWithError(err)
+						errCh <- err
+						return
+					}
+					if _, err := bw.WriteString(a); err != nil {
+						_ = pw.CloseWithError(err)
+						errCh <- err
+						return
+					}
+				}
+			}
+			if err := bw.WriteByte('\n'); err != nil {
+				_ = pw.CloseWithError(err)
+				errCh <- err
+				return
+			}
+		}
+		err := bw.Flush()
+		_ = pw.CloseWithError(err)
+		errCh <- err
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	pipeErr := <-errCh
+	if writeErr != nil {
+		return writeErr
+	}
+	if pipeErr != nil {
+		return pipeErr
+	}
+
+	logging.L.Info("dat: geosite canonical written",
+		"path", outPath,
+		"tag", tag,
+		"rules", len(rules))
 	return nil
 }

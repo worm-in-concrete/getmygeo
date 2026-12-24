@@ -417,6 +417,12 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 				e.SHA256 = res.SHA256
 				e.Size = res.Size
 				e.SourceFormat = res.SourceFormat
+				if res.RecordCount > 0 {
+					e.RecordCount = res.RecordCount
+					if !opts.Force || e.BaselineCount == 0 || res.RecordCount > e.BaselineCount {
+						e.BaselineCount = res.RecordCount
+					}
+				}
 			})
 		}
 		if saveErr := ms.Save(env.Sandbox); saveErr != nil {

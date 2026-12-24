@@ -169,3 +169,33 @@ func TestValidateProxyAndHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestValidatePhase3ListOptions(t *testing.T) {
+	good := &List{
+		Name:       "phase3",
+		Sources:    []string{"https://example.com/a.txt"},
+		SelectTag:  "cn",
+		AttrFilter: []string{"@cn", "@-ads"},
+		Include:    []string{"full:ok.example"},
+		Exclude:    []string{"cidr:10.0.0.0/24"},
+		Aggregate:  true,
+		SplitMode:  "domain",
+	}
+	if err := ValidateList(good); err != nil {
+		t.Fatalf("valid Phase 3 list rejected: %v", err)
+	}
+
+	bads := []*List{
+		{Name: "bad-split", URL: "https://x", SplitMode: "both"},
+		{Name: "bad-attr", URL: "https://x", AttrFilter: []string{"@bad/attr"}},
+		{Name: "bad-inc", URL: "https://x", Include: []string{"regexp:[unclosed"}},
+		{Name: "bad-exc", URL: "https://x", Exclude: []string{"ok\x00bad"}},
+		{Name: "bad-src", Sources: []string{"https://x\n"}},
+		{Name: "bad-tag", URL: "https://x", SelectTag: "cn\n"},
+	}
+	for _, l := range bads {
+		if err := ValidateList(l); err == nil {
+			t.Errorf("expected error for %s", l.Name)
+		}
+	}
+}

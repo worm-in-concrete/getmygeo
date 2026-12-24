@@ -1,0 +1,257 @@
+package pipeline
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"getmygeo/internal/canonical"
+	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/logging"
+	"getmygeo/internal/sandbox"
+	"getmygeo/internal/uci"
+)
+
+const (
+	stagedCanonicalName = "canonical.txt"
+	mergedCanonicalName = "merged.txt"
+)
+
+// hasCanonicalTransforms reports whether the list configures any Phase 3
+// canonical filtering, extraction, override, aggregation, or split step.
+func hasCanonicalTransforms(list *uci.List) bool {
+	if list == nil {
+		return false
+	}
+	return len(list.AttrFilter) > 0 ||
+		len(list.Include) > 0 ||
+		len(list.Exclude) > 0 ||
+		list.Aggregate ||
+		list.SplitMode != "" ||
+		len(list.Sources) > 0 ||
+		list.SelectTag != ""
+}
+
+func effectiveTag(list *uci.List) string {
+	if list.Tag != "" {
+		return list.Tag
+	}
+	return list.Name
+}
+
+func effectiveSelectTag(list *uci.List) string {
+	if list.SelectTag != "" {
+		return list.SelectTag
+	}
+	return effectiveTag(list)
+}
+
+func listCanonicalOptions(list *uci.List) (canonical.Options, error) {
+	af, err := canonical.ParseAttrFilter(list.AttrFilter)
+	if err != nil {
+		return canonical.Options{}, err
+	}
+	mode := canonical.ModeAll
+	switch list.SplitMode {
+	case "domain":
+		mode = canonical.ModeDomain
+	case "ip":
+		mode = canonical.ModeIP
+	case "":
+	default:
+		return canonical.Options{}, fmt.Errorf("invalid split_mode %q", list.SplitMode)
+	}
+	return canonical.Options{
+		Mode:       mode,
+		AttrFilter: af,
+		Include:    list.Include,
+		Exclude:    list.Exclude,
+		Aggregate:  list.Aggregate,
+	}, nil
+}
+
+// stageCanonicalPlain ensures srcPath is readable as canonical plain text.
+// Plain sources are returned unchanged; .dat sources have effectiveSelectTag
+// extracted into a workspace file with attributes preserved.
+func stageCanonicalPlain(
+	req Request,
+	srcPath string,
+	srcFmt string,
+	wsDir string,
+	outName string,
+) (string, error) {
+	if srcFmt == "plain" {
+		return srcPath, nil
+	}
+	if srcFmt != "dat" {
+		return "", fmt.Errorf("merge: unsupported source format %q", srcFmt)
+	}
+
+	tag := effectiveSelectTag(req.List)
+	outPath := filepath.Join(wsDir, outName)
+
+	data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
+	if err != nil {
+		return "", fmt.Errorf("merge: read dat source: %w", err)
+	}
+	if req.List.Type == "ip" {
+		sections, err := dat.DecodeGeoIPFile(data)
+		if err != nil {
+			return "", fmt.Errorf("merge: decode geoip: %w", err)
+		}
+		if err := dat.WriteGeoIPPlain(sections, outPath, tag, req.Sandbox); err != nil {
+			return "", err
+		}
+		return outPath, nil
+	}
+
+	sections, err := dat.DecodeGeositeFile(data)
+	if err != nil {
+		return "", fmt.Errorf("merge: decode geosite: %w", err)
+	}
+	if err := dat.WriteGeositeCanonical(sections, outPath, tag, req.Sandbox); err != nil {
+		return "", err
+	}
+	return outPath, nil
+}
+
+// mergeSources is a thin orchestrator wrapper over fetchURL and
+// canonical.MergeStreams. It fetches all configured source URLs using
+// the exact same proxy/header/retry/sandbox logic, converts binary .dat
+// sources into canonical plain text with attributes intact, and streams
+// them through one canonical merge pass into mergedCanonicalName.
+func mergeSources(
+	ctx context.Context,
+	req Request,
+	wsDir string,
+) (mergedPath string, stats canonical.Stats, shaHex string, err error) {
+	urls := make([]string, 0, 1+len(req.List.Sources))
+	if strings.TrimSpace(req.List.URL) != "" {
+		urls = append(urls, req.List.URL)
+	}
+	for _, s := range req.List.Sources {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			urls = append(urls, trimmed)
+		}
+	}
+	if len(urls) == 0 {
+		return "", canonical.Stats{}, "", fmt.Errorf("merge: list %q has no source URLs", req.List.Name)
+	}
+
+	opts, err := listCanonicalOptions(req.List)
+	if err != nil {
+		return "", canonical.Stats{}, "", fmt.Errorf("merge: %w", err)
+	}
+
+	var (
+		readers []io.Reader
+		closers []io.Closer
+	)
+	defer func() {
+		for _, c := range closers {
+			_ = c.Close()
+		}
+	}()
+
+	for i, rawURL := range urls {
+		srcName := fmt.Sprintf("source-%d.src", i+1)
+		fr, ferr := fetchURL(ctx, req, rawURL, wsDir, srcName, false)
+		if ferr != nil {
+			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d: %w", i+1, ferr)
+		}
+		plainPath, serr := stageCanonicalPlain(req, fr.path, fr.format, wsDir, fmt.Sprintf("source-%d.txt", i+1))
+		if serr != nil {
+			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d: %w", i+1, serr)
+		}
+		rc, oerr := req.Sandbox.Open(sandbox.Tmp, plainPath)
+		if oerr != nil {
+			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d open: %w", i+1, oerr)
+		}
+		closers = append(closers, rc)
+		readers = append(readers, rc)
+	}
+
+	mergedPath = filepath.Join(wsDir, mergedCanonicalName)
+	stats, shaHex, err = streamMergeToSandbox(req.Sandbox, mergedPath, readers, opts)
+	if err != nil {
+		return "", stats, "", fmt.Errorf("merge: %w", err)
+	}
+
+	logging.L.InfoContext(ctx, "merge: complete",
+		"list", req.List.Name,
+		"sources", len(urls),
+		"records", stats.Total,
+		"domains", stats.Domains,
+		"cidrs", stats.CIDRs,
+		"dropped_attr", stats.DroppedByAttr,
+		"dropped_exclude", stats.DroppedByExclude,
+	)
+	return mergedPath, stats, shaHex, nil
+}
+
+// processCanonicalFile streams srcPath through canonical.ProcessStream
+// into outPath inside sandbox.Tmp without loading the file into RAM
+// (unless Aggregate/Dedup is enabled).
+func processCanonicalFile(
+	sb *sandbox.Sandbox,
+	srcPath string,
+	outPath string,
+	opts canonical.Options,
+) (canonical.Stats, error) {
+	rc, err := sb.Open(sandbox.Tmp, srcPath)
+	if err != nil {
+		return canonical.Stats{}, err
+	}
+	defer rc.Close()
+
+	stats, _, err := streamMergeToSandbox(sb, outPath, []io.Reader{rc}, opts)
+	return stats, err
+}
+
+func streamMergeToSandbox(
+	sb *sandbox.Sandbox,
+	outPath string,
+	readers []io.Reader,
+	opts canonical.Options,
+) (canonical.Stats, string, error) {
+	pr, pw := io.Pipe()
+	hasher := sha256.New()
+	tee := io.TeeReader(pr, hasher)
+
+	type mergeResult struct {
+		stats canonical.Stats
+		err   error
+	}
+	resCh := make(chan mergeResult, 1)
+	go func() {
+		st, err := canonical.MergeStreams(readers, pw, opts)
+		_ = pw.CloseWithError(err)
+		resCh <- mergeResult{stats: st, err: err}
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, tee)
+	_ = pr.Close()
+	mr := <-resCh
+	if writeErr != nil {
+		return mr.stats, "", writeErr
+	}
+	if mr.err != nil {
+		return mr.stats, "", mr.err
+	}
+	return mr.stats, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+// countPlainRecords counts valid canonical rules in a plain-text file
+// using constant memory.
+func countPlainRecords(sb *sandbox.Sandbox, path string) (canonical.Stats, error) {
+	rc, err := sb.Open(sandbox.Tmp, path)
+	if err != nil {
+		return canonical.Stats{}, err
+	}
+	defer rc.Close()
+	return canonical.ProcessStream(rc, io.Discard, canonical.Options{SkipBad: true})
+}

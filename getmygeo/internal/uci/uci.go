@@ -11,28 +11,36 @@ import (
 
 // List is one `config database` section.
 type List struct {
-	Section   string // label for logs: "cfg0391da" or "@database[0]"
-	Name      string
-	Enabled   bool
-	URL       string
-	OutType   string // plain | dat | srs
-	Path      string // custom target, empty means default
-	Type      string // ip | domain
-	Tag       string
-	Interval  int      // minutes; 0 means use the global interval
-	Timezone  string   // IANA name; empty means inherit from Config
-	At        string   // "HH:MM" in the list's timezone; if set, overrides Interval
-	Proxy     string   // optional per-list HTTP/SOCKS5 proxy URL override
-	UserAgent string   // optional per-list User-Agent override
-	Headers   []string // optional custom HTTP headers ("Name: Value")
+	Section    string // label for logs: "cfg0391da" or "@database[0]"
+	Name       string
+	Enabled    bool
+	URL        string
+	OutType    string // plain | dat | srs
+	Path       string // custom target, empty means default
+	Type       string // ip | domain
+	Tag        string
+	Interval   int      // minutes; 0 means use the global interval
+	Timezone   string   // IANA name; empty means inherit from Config
+	At         string   // "HH:MM" in the list's timezone; if set, overrides Interval
+	Proxy      string   // optional per-list HTTP/SOCKS5 proxy URL override
+	UserAgent  string   // optional per-list User-Agent override
+	Headers    []string // optional custom HTTP headers ("Name: Value")
+	Sources    []string // optional extra source URLs merged with URL
+	SelectTag  string   // optional category/tag extracted from multi-tag sources (.dat)
+	AttrFilter []string // optional v2fly attribute predicates ("@cn", "@-ads")
+	Include    []string // optional local canonical rules appended after filtering
+	Exclude    []string // optional local canonical rules removed by key
+	Aggregate  bool     // merge overlapping/adjacent CIDRs and dedup domains
+	SplitMode  string   // optional mixed-list filter: "" | "domain" | "ip"
 }
 
-// Default fetch and state settings.
+// Default fetch, state, and sanity check settings.
 const (
 	DefaultStateDir      = "/var/lib/getmygeo"
 	DefaultTimeoutSec    = 300
 	DefaultRetries       = 2
 	DefaultMaxDownloadMB = 256
+	DefaultMaxDropPct    = 80
 )
 
 // Config is everything the daemon needs from UCI.
@@ -48,6 +56,7 @@ type Config struct {
 	TimeoutSec    int    // HTTP request timeout in seconds; 0 means DefaultTimeoutSec
 	Retries       int    // transient fetch retries (0 disables retries when explicitly set)
 	MaxDownloadMB int    // max downloaded source size in MiB; 0 means DefaultMaxDownloadMB
+	MaxDropPct    int    // max allowed record-count drop in percent (1..99); 0 means DefaultMaxDropPct
 
 	TmpDirs    []string
 	OutputDirs []string

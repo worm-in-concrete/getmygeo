@@ -104,6 +104,7 @@ func defaultSections() []SectionSpec {
 				{Key: "timeout", Kind: KindInt, Path: "TimeoutSec", Min: 1},
 				{Key: "retries", Kind: KindInt, Path: "Retries", Min: 0, Max: 10},
 				{Key: "max_download_mb", Kind: KindInt, Path: "MaxDownloadMB", Min: 1},
+				{Key: "max_drop_pct", Kind: KindInt, Path: "MaxDropPct", Min: 1, Max: 99},
 			},
 		},
 		{
@@ -133,6 +134,13 @@ func defaultSections() []SectionSpec {
 				{Key: "proxy", Kind: KindString, Path: "Proxy"},
 				{Key: "user_agent", Kind: KindString, Path: "UserAgent"},
 				{Key: "header", Kind: KindRawStringList, Path: "Headers"},
+				{Key: "source", Kind: KindRawStringList, Path: "Sources"},
+				{Key: "select_tag", Kind: KindString, Path: "SelectTag"},
+				{Key: "attr_filter", Kind: KindRawStringList, Path: "AttrFilter"},
+				{Key: "include", Kind: KindRawStringList, Path: "Include"},
+				{Key: "exclude", Kind: KindRawStringList, Path: "Exclude"},
+				{Key: "aggregate", Kind: KindBool, Path: "Aggregate"},
+				{Key: "split_mode", Kind: KindEnum, Path: "SplitMode", Enum: []string{"domain", "ip"}},
 			},
 		},
 		{

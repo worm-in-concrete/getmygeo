@@ -28,6 +28,7 @@ import (
 	"os"
 	"time"
 
+	"getmygeo/internal/canonical"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/state"
@@ -103,6 +104,7 @@ type Result struct {
 	ETag         string
 	LastModified string
 	SHA256       string
+	RecordCount  int
 }
 
 // Process runs the full update pipeline for one list.
@@ -151,32 +153,55 @@ func Process(ctx context.Context, req Request) (Result, error) {
 
 	progress(ctx, req.Progress, PhaseDownload, StateRunning, "")
 
-	fr, err := fetch(ctx, req, wsDir)
-	if err != nil {
-		progress(ctx, req.Progress, PhaseDownload, StateError, err.Error())
-		return Result{Duration: time.Since(start)}, err
-	}
-	if fr.notModified {
-		progress(ctx, req.Progress, PhaseDownload, StateSuccess, "not modified")
-		res := Result{
-			TargetPath:   req.List.TargetPath(req.Config),
-			Duration:     time.Since(start),
-			Skipped:      true,
-			NotModified:  true,
-			ETag:         fr.etag,
-			LastModified: fr.lastModified,
+	var (
+		fr               fetchResult
+		mergedStats      canonical.Stats
+		alreadyProcessed bool
+	)
+
+	if len(req.List.Sources) > 0 {
+		mergedPath, mStats, shaHex, merr := mergeSources(ctx, req, wsDir)
+		if merr != nil {
+			progress(ctx, req.Progress, PhaseDownload, StateError, merr.Error())
+			return Result{Duration: time.Since(start)}, merr
 		}
-		logging.L.InfoContext(ctx, "pipeline: skipped (not modified)",
-			"list", name,
-			"duration", res.Duration,
-		)
-		return res, nil
+		fr = fetchResult{
+			path:   mergedPath,
+			format: "plain",
+			sha256: shaHex,
+		}
+		mergedStats = mStats
+		alreadyProcessed = true
+		progress(ctx, req.Progress, PhaseDownload, StateSuccess, "merged")
+	} else {
+		var ferr error
+		fr, ferr = fetch(ctx, req, wsDir)
+		if ferr != nil {
+			progress(ctx, req.Progress, PhaseDownload, StateError, ferr.Error())
+			return Result{Duration: time.Since(start)}, ferr
+		}
+		if fr.notModified {
+			progress(ctx, req.Progress, PhaseDownload, StateSuccess, "not modified")
+			res := Result{
+				TargetPath:   req.List.TargetPath(req.Config),
+				Duration:     time.Since(start),
+				Skipped:      true,
+				NotModified:  true,
+				ETag:         fr.etag,
+				LastModified: fr.lastModified,
+			}
+			logging.L.InfoContext(ctx, "pipeline: skipped (not modified)",
+				"list", name,
+				"duration", res.Duration,
+			)
+			return res, nil
+		}
+		progress(ctx, req.Progress, PhaseDownload, StateSuccess, fr.format)
 	}
-	progress(ctx, req.Progress, PhaseDownload, StateSuccess, fr.format)
 
 	progress(ctx, req.Progress, PhaseConvert, StateRunning, fr.format+"->"+req.List.OutType)
 
-	outPath, err := convert(ctx, req, fr.path, fr.format, wsDir)
+	outPath, convStats, hasConvStats, err := convert(ctx, req, fr.path, fr.format, wsDir, alreadyProcessed)
 	if err != nil {
 		progress(ctx, req.Progress, PhaseConvert, StateError, err.Error())
 		return Result{
@@ -186,6 +211,34 @@ func Process(ctx context.Context, req Request) (Result, error) {
 			LastModified: fr.lastModified,
 			SHA256:       fr.sha256,
 		}, err
+	}
+
+	stats := convStats
+	hasStats := hasConvStats
+	if alreadyProcessed {
+		stats = mergedStats
+		hasStats = true
+	}
+
+	if hasStats {
+		prevBaseline := 0
+		if req.Meta != nil {
+			prevBaseline = req.Meta.BaselineCount
+		}
+		if serr := canonical.CheckSanity(stats, prevBaseline, canonical.SanityOptions{
+			Force:      req.Force,
+			MaxDropPct: req.Config.MaxDropPct,
+		}); serr != nil {
+			progress(ctx, req.Progress, PhaseConvert, StateError, serr.Error())
+			return Result{
+				SourceFormat: fr.format,
+				Duration:     time.Since(start),
+				ETag:         fr.etag,
+				LastModified: fr.lastModified,
+				SHA256:       fr.sha256,
+				RecordCount:  stats.Total,
+			}, serr
+		}
 	}
 	progress(ctx, req.Progress, PhaseConvert, StateSuccess, "")
 
@@ -201,6 +254,7 @@ func Process(ctx context.Context, req Request) (Result, error) {
 			ETag:         fr.etag,
 			LastModified: fr.lastModified,
 			SHA256:       fr.sha256,
+			RecordCount:  stats.Total,
 		}, err
 	}
 	progress(ctx, req.Progress, PhaseDeploy, StateSuccess, "updated")
@@ -213,12 +267,14 @@ func Process(ctx context.Context, req Request) (Result, error) {
 		ETag:         fr.etag,
 		LastModified: fr.lastModified,
 		SHA256:       fr.sha256,
+		RecordCount:  stats.Total,
 	}
 
 	logging.L.InfoContext(ctx, "pipeline: complete",
 		"list", name,
 		"target", finalPath,
 		"size", size,
+		"records", stats.Total,
 		"src_format", fr.format,
 		"sha256", fr.sha256,
 		"duration", res.Duration,
