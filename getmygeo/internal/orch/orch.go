@@ -31,7 +31,7 @@ import (
 
 	"getmygeo/internal/audit"
 	"getmygeo/internal/logging"
-	"getmygeo/internal/pipeline"
+	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/store"
 	"getmygeo/internal/uci"
