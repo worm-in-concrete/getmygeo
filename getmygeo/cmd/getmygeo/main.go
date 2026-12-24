@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"getmygeo/internal/audit"
+	"getmygeo/internal/broker"
 	"getmygeo/internal/cli"
 	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/getmygeo/access"
@@ -60,7 +61,9 @@ var (
 	flagConfig = flag.String("c", "",
 		"config path (default /etc/config/getmygeo or $GETMYGEO_CONFIG)")
 	flagSocket = flag.String("s", "",
-		"socket path (default /var/run/getmygeo.sock or $GETMYGEO_SOCK)")
+		"admin socket path (default /var/run/getmygeo.sock or $GETMYGEO_SOCK)")
+	flagRpcdSocket = flag.String("rpcd-socket", "",
+		"rpcd socket path (default /var/run/getmygeo-rpcd.sock or $GETMYGEO_RPCD_SOCK)")
 	flagDebug = flag.Bool("debug", false,
 		"force debug logging (overrides config)")
 	flagFormat = flag.String("format", "",
@@ -69,12 +72,19 @@ var (
 		"log file path; '-' for syslog, 'stderr' for stderr")
 	flagLogClear = flag.Bool("clear", false,
 		"truncate the log file at startup")
+	flagNoDropPrivs = flag.Bool("no-drop-privs", false,
+		"run daemon in-process without dropping privileges to daemon_user")
+	flagUser = flag.String("user", "",
+		"unprivileged user for child daemon (overrides UCI daemon_user)")
+	flagBrokerChild = flag.Bool("broker-child", false,
+		"internal: run as unprivileged child process spawned by broker")
 )
 
 const (
-	defaultConfigPath = "/etc/config/getmygeo"
-	defaultSocketPath = "/var/run/getmygeo.sock"
-	defaultLogPath    = "/var/log/getmygeo.log"
+	defaultConfigPath     = "/etc/config/getmygeo"
+	defaultSocketPath     = "/var/run/getmygeo.sock"
+	defaultRpcdSocketPath = "/var/run/getmygeo-rpcd.sock"
+	defaultLogPath        = "/var/log/getmygeo.log"
 )
 
 func main() {
@@ -139,9 +149,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr,
-		"Usage: getmygeo [-c config] [-s socket] [-debug] [-format text|json]")
+		"Usage: getmygeo [-c config] [-s socket] [--rpcd-socket path] [-debug] [-format text|json]")
 	fmt.Fprintln(os.Stderr,
-		"                 [-logfile path|-|stderr] [-clear] <command> [args]")
+		"                 [-logfile path|-|stderr] [-clear] [--no-drop-privs] [--user name] <command> [args]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Daemon:")
 	fmt.Fprintln(os.Stderr, "  daemon              run the daemon in the foreground")
@@ -183,6 +193,22 @@ func socketPath() string {
 		return p
 	}
 	return defaultSocketPath
+}
+
+// rpcdSocketPath returns the effective rpcd socket path.
+// Precedence: --rpcd-socket, $GETMYGEO_RPCD_SOCK, explicit -s (for legacy
+// callers), default.
+func rpcdSocketPath(forClient bool) string {
+	if *flagRpcdSocket != "" {
+		return *flagRpcdSocket
+	}
+	if p := os.Getenv("GETMYGEO_RPCD_SOCK"); p != "" {
+		return p
+	}
+	if forClient && *flagSocket != "" {
+		return *flagSocket
+	}
+	return defaultRpcdSocketPath
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -363,7 +389,10 @@ func runDaemon() {
 
 	logging.L.Info("daemon starting",
 		"config", configPath(),
-		"socket", socketPath(),
+		"admin_socket", socketPath(),
+		"rpcd_socket", rpcdSocketPath(false),
+		"no_drop_privs", *flagNoDropPrivs,
+		"broker_child", *flagBrokerChild,
 		"version", buildVersion,
 		"commit", buildCommit,
 		"go", runtime.Version(),
@@ -371,6 +400,7 @@ func runDaemon() {
 	logging.L.Info("config loaded",
 		"path", configPath(),
 		"lists", len(cfg.Lists),
+		"hooks", len(cfg.Hooks),
 		"debug", cfg.Debug,
 		"auto_update", cfg.AutoUpdate,
 		"update_interval_min", cfg.UpdateInterval,
@@ -380,6 +410,76 @@ func runDaemon() {
 		"config_dirs", cfg.ConfigDirs,
 		"state_dirs", cfg.StateDirs,
 	)
+
+	// Default mode: root broker opens dual sockets, keeps trusted hook config,
+	// and spawns this binary with --broker-child as the unprivileged user.
+	if !*flagBrokerChild && !*flagNoDropPrivs {
+		runBrokerParent(ctx, cfg)
+		return
+	}
+
+	var (
+		adminLn      *socket.Listener
+		rpcdLn       *socket.Listener
+		hookTrigger  orch.HookTrigger
+		reloadHooks  func(c *uci.Config)
+		closeHooks   func(ctx context.Context)
+		brokerClient *broker.ChildClient
+	)
+
+	if *flagBrokerChild {
+		var err error
+		brokerClient = broker.OpenChildClientFromFD(3)
+		if brokerClient == nil {
+			logging.L.Error("fatal: missing broker ipc descriptor")
+			os.Exit(1)
+		}
+		defer brokerClient.Close()
+		hookTrigger = brokerClient
+		reloadHooks = func(_ *uci.Config) {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := brokerClient.Reload(rctx); err != nil {
+				logging.L.Warn("broker: reload notification failed", "err", err)
+			}
+		}
+
+		adminLn, err = socket.NewListenerFromFile(os.NewFile(4, "admin-sock"), socketPath())
+		if err != nil {
+			logging.L.Error("fatal: cannot wrap admin socket fd", "err", err)
+			os.Exit(1)
+		}
+		defer adminLn.Close()
+
+		rpcdLn, err = socket.NewListenerFromFile(os.NewFile(5, "rpcd-sock"), rpcdSocketPath(false))
+		if err != nil {
+			logging.L.Error("fatal: cannot wrap rpcd socket fd", "err", err)
+			os.Exit(1)
+		}
+		defer rpcdLn.Close()
+	} else {
+		logging.L.Warn("daemon running without privilege separation (--no-drop-privs)")
+		runner := broker.NewHookRunner(broker.HookRunnerOptions{})
+		runner.SetHooks(cfg.Hooks)
+		hookTrigger = runner
+		reloadHooks = func(c *uci.Config) {
+			runner.SetHooks(c.Hooks)
+		}
+		closeHooks = func(c context.Context) {
+			if err := runner.Close(c); err != nil {
+				logging.L.Warn("hooks: drain failed", "err", err)
+			}
+		}
+
+		var err error
+		adminLn, rpcdLn, err = openDualListeners(false)
+		if err != nil {
+			logging.L.Error("fatal: cannot open sockets", "err", err)
+			os.Exit(1)
+		}
+		defer adminLn.Close()
+		defer rpcdLn.Close()
+	}
 
 	// Build the initial environment before anything else touches
 	// the sandbox. If this fails, no partial state is created.
@@ -399,6 +499,7 @@ func runDaemon() {
 
 	orchestrator := orch.New(ctx, ring, env, 2)
 	orchestrator.SetMetaStore(metaStore)
+	orchestrator.SetHookTrigger(hookTrigger)
 	orchestrator.StartScheduler()
 
 	state := newAppState(configPath(), cfg)
@@ -413,7 +514,7 @@ func runDaemon() {
 		Files:  state,
 
 		ReloadFn: func() error {
-			return reloadAll(configPath(), state, orchestrator)
+			return reloadAll(configPath(), state, orchestrator, reloadHooks)
 		},
 		ShutdownFn: stop,
 
@@ -443,35 +544,141 @@ func runDaemon() {
 		"modules", a.Modules(),
 	)
 
-	listener := socket.NewListener(socket.ListenerConfig{Path: socketPath()})
-	if err := listener.Open(); err != nil {
-		logging.L.Error("fatal: cannot open socket",
-			"path", socketPath(),
-			"err", err,
-		)
+	adminSrv := socket.NewServer(adminLn, socket.ServerOptions{
+		Transport: wireframe.Transport("socket"),
+	})
+	rpcdSrv := socket.NewServer(rpcdLn, socket.ServerOptions{
+		Transport: wireframe.Transport("rpcd"),
+	})
+
+	errCh := make(chan error, 2)
+	go func() {
+		errCh <- adminSrv.Serve(ctx, pnl)
+	}()
+	go func() {
+		errCh <- rpcdSrv.Serve(ctx, pnl)
+	}()
+
+	var serveErr error
+	for i := 0; i < 2; i++ {
+		if err := <-errCh; err != nil && serveErr == nil {
+			serveErr = err
+			stop()
+		}
+	}
+	if serveErr != nil {
+		logging.L.Error("serve failed", "err", serveErr)
 		os.Exit(1)
 	}
-	defer listener.Close()
 
-	srv := socket.NewServer(listener, socket.ServerOptions{})
-
-	// Serve blocks until ctx is cancelled and every connection
-	// drains. After it returns, no new requests can arrive, but
-	// pipeline goroutines may still be running.
-	if err := srv.Serve(ctx, pnl); err != nil {
-		logging.L.Error("serve failed", "err", err)
-		os.Exit(1)
-	}
-
-	// Drain in-flight pipeline runs before closing the sink. The
-	// order matters: orchestrator.Wait blocks until every running
-	// run has appended its final audit entry, and only then does
-	// sink.Close stop accepting writes. If the order were
-	// reversed, the last few entries would be written to a closed
-	// syslog and lost.
+	// Drain in-flight pipeline runs before closing hooks and sinks.
 	logging.L.Info("daemon draining orchestrator")
 	orchestrator.Wait()
+	if closeHooks != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		closeHooks(drainCtx)
+		cancel()
+	}
 	logging.L.Info("daemon stopped")
+}
+
+func runBrokerParent(ctx context.Context, cfg *uci.Config) {
+	userName := *flagUser
+	if userName == "" {
+		userName = cfg.DaemonUser
+	}
+	if userName == "" {
+		userName = uci.DefaultDaemonUser
+	}
+
+	adminLn, rpcdLn, err := openDualListeners(true)
+	if err != nil {
+		logging.L.Error("fatal: cannot open broker sockets", "err", err)
+		os.Exit(1)
+	}
+	defer adminLn.Close()
+	defer rpcdLn.Close()
+
+	adminFile, err := adminLn.File()
+	if err != nil {
+		logging.L.Error("fatal: cannot dup admin socket", "err", err)
+		os.Exit(1)
+	}
+	rpcdFile, err := rpcdLn.File()
+	if err != nil {
+		adminFile.Close()
+		logging.L.Error("fatal: cannot dup rpcd socket", "err", err)
+		os.Exit(1)
+	}
+
+	b := broker.New(broker.Options{
+		ConfigPath: configPath(),
+		User:       userName,
+	})
+	b.Runner().SetHooks(cfg.Hooks)
+
+	childArgs := []string{
+		"-c", configPath(),
+		"-s", socketPath(),
+		"--rpcd-socket", rpcdSocketPath(false),
+		"-logfile", *flagLogFile,
+		"--broker-child",
+	}
+	if *flagDebug {
+		childArgs = append(childArgs, "-debug")
+	}
+	if *flagFormat != "" {
+		childArgs = append(childArgs, "-format", *flagFormat)
+	}
+	childArgs = append(childArgs, "daemon")
+
+	if err := b.RunChild(ctx, broker.SpawnConfig{
+		ChildArgs:     childArgs,
+		AdminListener: adminFile,
+		RpcdListener:  rpcdFile,
+	}); err != nil && ctx.Err() == nil {
+		logging.L.Error("broker: child exited with error", "err", err)
+		os.Exit(1)
+	}
+	logging.L.Info("broker stopped")
+}
+
+func openDualListeners(applyChown bool) (adminLn, rpcdLn *socket.Listener, err error) {
+	adminCfg := socket.ListenerConfig{
+		Path: socketPath(),
+		Mode: 0660,
+	}
+	rpcdCfg := socket.ListenerConfig{
+		Path: rpcdSocketPath(false),
+		Mode: 0660,
+	}
+	if applyChown {
+		adminCfg.Chown = true
+		adminCfg.OwnerUID = 0
+		adminCfg.OwnerGID = 0
+
+		rpcdCfg.Chown = true
+		rpcdCfg.OwnerUID = 0
+		if gid, gerr := broker.LookupGroup("rpcd"); gerr == nil {
+			rpcdCfg.OwnerGID = gid
+		} else {
+			logging.L.Warn("broker: group rpcd not found, keeping root:root on rpcd socket",
+				"err", gerr)
+			rpcdCfg.OwnerGID = 0
+		}
+	}
+
+	adminLn = socket.NewListener(adminCfg)
+	if err := adminLn.Open(); err != nil {
+		return nil, nil, fmt.Errorf("admin socket %s: %w", adminCfg.Path, err)
+	}
+
+	rpcdLn = socket.NewListener(rpcdCfg)
+	if err := rpcdLn.Open(); err != nil {
+		adminLn.Close()
+		return nil, nil, fmt.Errorf("rpcd socket %s: %w", rpcdCfg.Path, err)
+	}
+	return adminLn, rpcdLn, nil
 }
 
 // buildEnvironment assembles a fresh Environment from a config.
@@ -520,7 +727,7 @@ func buildEnvironment(cfg *uci.Config) (*orch.Environment, error) {
 // continues running with the configuration it had before. The
 // sandbox built here is closed by the orchestrator once the last
 // pipeline run that acquired the previous environment has finished.
-func reloadAll(path string, state *appState, o *orch.Orch) error {
+func reloadAll(path string, state *appState, o *orch.Orch, reloadHooks func(*uci.Config)) error {
 	cfg, err := uci.Load(path)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -531,12 +738,6 @@ func reloadAll(path string, state *appState, o *orch.Orch) error {
 		return err
 	}
 
-	// Two updates, both effectively atomic. The panel sees the
-	// new config the moment it is stored; the orchestrator sees
-	// the new environment the moment SetEnvironment returns.
-	// Neither can fail after this point, so ordering here is a
-	// matter of taste — the panel first means a panic inside
-	// SetEnvironment would leave the panel on the old config.
 	state.Store(cfg)
 	if ms := o.MetaStore(); ms != nil {
 		nextPath := stateFilePath(cfg)
@@ -549,6 +750,9 @@ func reloadAll(path string, state *appState, o *orch.Orch) error {
 		}
 	}
 	o.SetEnvironment(env)
+	if reloadHooks != nil {
+		reloadHooks(cfg)
+	}
 	logging.SetDebug(*flagDebug || cfg.Debug)
 	logging.SetFormat(pickFormat(cfg))
 
@@ -677,7 +881,7 @@ func buildCLIRegistry() *cli.Registry {
 // package for the full contract.
 func runRPCd() {
 	args := flag.Args()[1:]
-	os.Exit(rpcd.Serve(socketPath(), args))
+	os.Exit(rpcd.Serve(rpcdSocketPath(true), args))
 }
 
 // ─────────────────────────────────────────────────────────────────────────

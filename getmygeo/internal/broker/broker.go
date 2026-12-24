@@ -1,0 +1,345 @@
+package broker
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"sync"
+	"syscall"
+	"time"
+
+	"getmygeo/internal/logging"
+	"getmygeo/internal/uci"
+)
+
+// Broker runs as root, owns privileged socket paths and trusted UCI hook
+// definitions, spawns the unprivileged child daemon with inherited FDs, and
+// serves bounded hook-trigger requests over a socketpair.
+type Broker struct {
+	configPath string
+	user       string
+	runner     *HookRunner
+	reloadFn   func() error
+
+	mu sync.Mutex
+}
+
+// Options configures a Broker.
+type Options struct {
+	ConfigPath string
+	User       string
+	Runner     *HookRunner
+}
+
+// New creates a Broker bound to configPath.
+func New(opts Options) *Broker {
+	runner := opts.Runner
+	if runner == nil {
+		runner = NewHookRunner(HookRunnerOptions{})
+	}
+	userName := opts.User
+	if userName == "" {
+		userName = uci.DefaultDaemonUser
+	}
+	b := &Broker{
+		configPath: opts.ConfigPath,
+		user:       userName,
+		runner:     runner,
+	}
+	b.reloadFn = b.ReloadConfig
+	return b
+}
+
+// Runner returns the underlying debounced HookRunner.
+func (b *Broker) Runner() *HookRunner {
+	return b.runner
+}
+
+// ReloadConfig re-reads trusted hook definitions from configPath.
+func (b *Broker) ReloadConfig() error {
+	cfg, err := uci.Load(b.configPath)
+	if err != nil {
+		return fmt.Errorf("broker: load config: %w", err)
+	}
+	count := b.runner.SetHooks(cfg.Hooks)
+	logging.L.Info("broker: trusted hooks loaded",
+		"path", b.configPath,
+		"hooks", count,
+	)
+	return nil
+}
+
+// ServeIPC processes requests from the child daemon over conn until EOF,
+// context cancellation, or fatal read error.
+func (b *Broker) ServeIPC(ctx context.Context, conn io.ReadWriter) error {
+	if closer, ok := conn.(io.Closer); ok {
+		done := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = closer.Close()
+			case <-done:
+			}
+		}()
+		defer close(done)
+	}
+
+	br := bufio.NewReaderSize(conn, 8192)
+	for {
+		var req Request
+		if err := readJSONLine(br, &req); err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			if errors.Is(err, ErrFrameTooLarge) {
+				_ = b.writeResp(conn, Response{OK: false, Error: "frame too large"})
+				return err
+			}
+			_ = b.writeResp(conn, Response{OK: false, Error: "bad request"})
+			return err
+		}
+
+		resp := b.handleRequest(req)
+		if err := b.writeResp(conn, resp); err != nil {
+			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+	}
+}
+
+func (b *Broker) writeResp(w io.Writer, resp Response) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return writeJSONLine(w, resp)
+}
+
+func (b *Broker) handleRequest(req Request) Response {
+	switch req.Op {
+	case OpPing:
+		return Response{OK: true, Hooks: b.runner.HookCount()}
+
+	case OpHookTrigger:
+		n, err := b.runner.Trigger(req.List, req.Group, req.Changed)
+		if err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, Triggered: n}
+
+	case OpReload:
+		if err := b.reloadFn(); err != nil {
+			logging.L.Warn("broker: config reload failed", "err", err)
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, Hooks: b.runner.HookCount()}
+
+	default:
+		return Response{OK: false, Error: "unknown operation"}
+	}
+}
+
+// SpawnConfig carries the arguments and inherited files for launching the
+// unprivileged child daemon.
+type SpawnConfig struct {
+	ExePath       string
+	ChildArgs     []string
+	AdminListener *os.File
+	RpcdListener  *os.File
+}
+
+// RunChild creates a socketpair, spawns the unprivileged child daemon with
+// ExtraFiles=[ipc(fd3), adminListener(fd4), rpcdListener(fd5)], serves IPC
+// until the child exits or ctx is cancelled, and drains pending hooks.
+func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
+	uid, gid, groups, err := LookupUser(b.user)
+	if err != nil {
+		return fmt.Errorf("%w (create user %q or pass --no-drop-privs)", err, b.user)
+	}
+	if !isRoot() {
+		return fmt.Errorf("broker: must run as root to drop privileges to %q (or pass --no-drop-privs)", b.user)
+	}
+
+	parentSock, childSock, err := SocketPair()
+	if err != nil {
+		return err
+	}
+	defer parentSock.Close()
+
+	exe := sc.ExePath
+	if exe == "" {
+		exe, err = os.Executable()
+		if err != nil {
+			childSock.Close()
+			return fmt.Errorf("broker: resolve executable: %w", err)
+		}
+	}
+
+	cmd := exec.Command(exe, sc.ChildArgs...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = append(os.Environ(), "GETMYGEO_BROKER_FD=3")
+	cmd.ExtraFiles = []*os.File{childSock, sc.AdminListener, sc.RpcdListener}
+	setChildCredentials(cmd, uid, gid, groups)
+
+	if err := cmd.Start(); err != nil {
+		childSock.Close()
+		return fmt.Errorf("broker: start child: %w", err)
+	}
+	// Child owns its copies of the inherited descriptors now.
+	childSock.Close()
+	if sc.AdminListener != nil {
+		sc.AdminListener.Close()
+	}
+	if sc.RpcdListener != nil {
+		sc.RpcdListener.Close()
+	}
+
+	logging.L.Info("broker: child started",
+		"pid", cmd.Process.Pid,
+		"user", b.user,
+		"uid", uid,
+		"gid", gid,
+	)
+
+	ipcDone := make(chan error, 1)
+	go func() {
+		ipcDone <- b.ServeIPC(ctx, parentSock)
+	}()
+
+	waitDone := make(chan error, 1)
+	go func() {
+		waitDone <- cmd.Wait()
+	}()
+
+	var childErr error
+	select {
+	case <-ctx.Done():
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case childErr = <-waitDone:
+		case <-time.After(10 * time.Second):
+			_ = cmd.Process.Kill()
+			childErr = <-waitDone
+		}
+	case childErr = <-waitDone:
+	}
+
+	_ = parentSock.Close()
+	<-ipcDone
+
+	flushCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := b.runner.Close(flushCtx); err != nil {
+		logging.L.Warn("broker: hook drain timed out", "err", err)
+	}
+
+	return childErr
+}
+
+// ChildClient sends bounded requests from the unprivileged child daemon to
+// the root broker over a socketpair or net.Pipe.
+type ChildClient struct {
+	mu   sync.Mutex
+	rw   io.ReadWriteCloser
+	br   *bufio.Reader
+	dead bool
+}
+
+// NewChildClient wraps an open IPC stream (typically fd 3 from ExtraFiles).
+func NewChildClient(rw io.ReadWriteCloser) *ChildClient {
+	return &ChildClient{
+		rw: rw,
+		br: bufio.NewReaderSize(rw, 8192),
+	}
+}
+
+// OpenChildClientFromFD wraps an inherited file descriptor number (default 3).
+func OpenChildClientFromFD(fd uintptr) *ChildClient {
+	f := os.NewFile(fd, "broker-ipc")
+	if f == nil {
+		return nil
+	}
+	return NewChildClient(f)
+}
+
+// Close closes the IPC channel.
+func (c *ChildClient) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dead {
+		return nil
+	}
+	c.dead = true
+	return c.rw.Close()
+}
+
+// Ping checks connectivity to the broker.
+func (c *ChildClient) Ping(ctx context.Context) (Response, error) {
+	return c.call(ctx, Request{Op: OpPing})
+}
+
+// Reload asks the broker to re-read trusted hook configuration from disk.
+func (c *ChildClient) Reload(ctx context.Context) error {
+	resp, err := c.call(ctx, Request{Op: OpReload})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("broker reload: %s", resp.Error)
+	}
+	return nil
+}
+
+// TriggerHook notifies the broker that listName in groupName changed.
+// Implements orch.HookTrigger.
+func (c *ChildClient) TriggerHook(ctx context.Context, listName, groupName string, changed bool) error {
+	if !changed {
+		return nil
+	}
+	resp, err := c.call(ctx, Request{
+		Op:      OpHookTrigger,
+		List:    listName,
+		Group:   groupName,
+		Changed: true,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("broker hook.trigger: %s", resp.Error)
+	}
+	return nil
+}
+
+func (c *ChildClient) call(ctx context.Context, req Request) (Response, error) {
+	if err := ctx.Err(); err != nil {
+		return Response{}, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dead {
+		return Response{}, errors.New("broker: ipc channel closed")
+	}
+
+	if d, ok := ctx.Deadline(); ok {
+		if dl, ok := c.rw.(interface{ SetDeadline(time.Time) error }); ok {
+			_ = dl.SetDeadline(d)
+			defer func() { _ = dl.SetDeadline(time.Time{}) }()
+		}
+	}
+
+	if err := writeJSONLine(c.rw, req); err != nil {
+		return Response{}, fmt.Errorf("broker: send %s: %w", req.Op, err)
+	}
+	var resp Response
+	if err := readJSONLine(c.br, &resp); err != nil {
+		return Response{}, fmt.Errorf("broker: read %s: %w", req.Op, err)
+	}
+	return resp, nil
+}

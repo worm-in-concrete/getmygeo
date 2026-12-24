@@ -1,0 +1,245 @@
+package broker
+
+import (
+	"context"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"getmygeo/internal/uci"
+)
+
+func TestHookRunner_DebounceCoalescesBatch(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls []CommandSpec
+	)
+	r := NewHookRunner(HookRunnerOptions{
+		DefaultDebounce: 60 * time.Millisecond,
+		FileExists: func(p string) bool {
+			return p == "/etc/init.d/dae"
+		},
+		Exec: func(_ context.Context, spec CommandSpec) error {
+			mu.Lock()
+			calls = append(calls, spec)
+			mu.Unlock()
+			return nil
+		},
+	})
+	defer r.Close(context.Background())
+
+	n := r.SetHooks([]uci.Hook{
+		{
+			Name:    "reload_dae",
+			Enabled: true,
+			Type:    "dae",
+			Action:  "reload",
+			Groups:  []string{"vpn"},
+		},
+		{
+			Name:    "unbound",
+			Enabled: true,
+			Type:    "service",
+			Target:  "dnsmasq",
+			Action:  "reload",
+		},
+	})
+	if n != 2 {
+		t.Fatalf("SetHooks = %d, want 2", n)
+	}
+
+	// Unchanged updates must never trigger hooks.
+	if trig, err := r.Trigger("ru-ip", "vpn", false); err != nil || trig != 0 {
+		t.Fatalf("unchanged trigger = (%d, %v), want (0, nil)", trig, err)
+	}
+
+	for _, list := range []string{"ru-ip", "discord", "youtube", "ru-ip"} {
+		trig, err := r.Trigger(list, "vpn", true)
+		if err != nil {
+			t.Fatalf("trigger %s: %v", list, err)
+		}
+		if trig != 1 {
+			t.Fatalf("trigger %s matched %d hooks, want 1", list, trig)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if err := r.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 {
+		t.Fatalf("got %d hook invocations, want 1 (debounced)", len(calls))
+	}
+	if calls[0].Path != "/etc/init.d/dae" || len(calls[0].Args) != 1 || calls[0].Args[0] != "reload" {
+		t.Fatalf("unexpected command: %+v", calls[0])
+	}
+	env := strings.Join(calls[0].Env, "\n")
+	if !strings.Contains(env, "GETMYGEO_LISTS=discord,ru-ip,youtube") {
+		t.Errorf("expected merged GETMYGEO_LISTS, got:\n%s", env)
+	}
+	if !strings.Contains(env, "GETMYGEO_GROUPS=vpn") {
+		t.Errorf("expected GETMYGEO_GROUPS=vpn, got:\n%s", env)
+	}
+}
+
+func TestHookRunner_TypesAndStub(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls []CommandSpec
+	)
+	r := NewHookRunner(HookRunnerOptions{
+		DefaultDebounce: 10 * time.Millisecond,
+		FileExists: func(p string) bool {
+			return p == "/etc/init.d/dnsmasq"
+		},
+		LookPath: func(name string) (string, error) {
+			if name == "dae" {
+				return "/usr/bin/dae", nil
+			}
+			return "", errors.New("not found")
+		},
+		Exec: func(_ context.Context, spec CommandSpec) error {
+			mu.Lock()
+			calls = append(calls, spec)
+			mu.Unlock()
+			return nil
+		},
+	})
+	defer r.Close(context.Background())
+
+	// Invalid service name (path traversal) is dropped at SetHooks.
+	loaded := r.SetHooks([]uci.Hook{
+		{Name: "bad_svc", Enabled: true, Type: "service", Target: "../bin/sh", Action: "reload", Lists: []string{"*"}},
+		{Name: "svc_dns", Enabled: true, Type: "service", Target: "dnsmasq", Action: "restart", Lists: []string{"ads"}},
+		{Name: "dae_bin", Enabled: true, Type: "dae", Action: "reload", Lists: []string{"ads"}},
+		{Name: "sh_echo", Enabled: true, Type: "shell", Command: "echo ok", Lists: []string{"ads"}},
+		{Name: "ext_scr", Enabled: true, Type: "script", Target: "/etc/getmygeo/hooks/post.sh", Lists: []string{"ads"}},
+	})
+	if loaded != 4 {
+		t.Fatalf("SetHooks loaded %d hooks, want 4", loaded)
+	}
+
+	if trig, err := r.Trigger("ads", "", true); err != nil || trig != 4 {
+		t.Fatalf("Trigger = (%d, %v), want (4, nil)", trig, err)
+	}
+	if err := r.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+
+	// Verify script stub returns explicit error.
+	if err := runScriptStub(context.Background(), HookEvent{}, nil); !errors.Is(err, ErrScriptNotImplemented) {
+		t.Fatalf("script stub err = %v, want ErrScriptNotImplemented", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("got %d exec calls, want 3 (service, dae, shell; script is stub): %+v", len(calls), calls)
+	}
+	seen := make(map[string]CommandSpec)
+	for _, c := range calls {
+		seen[c.Path] = c
+	}
+	if c, ok := seen["/etc/init.d/dnsmasq"]; !ok || c.Args[0] != "restart" {
+		t.Errorf("missing expected dnsmasq restart call: %+v", seen)
+	}
+	if c, ok := seen["/usr/bin/dae"]; !ok || c.Args[0] != "reload" {
+		t.Errorf("missing expected dae fallback call: %+v", seen)
+	}
+	if c, ok := seen["/bin/sh"]; !ok || len(c.Args) != 2 || c.Args[0] != "-c" || c.Args[1] != "echo ok" {
+		t.Errorf("missing expected shell hook call: %+v", seen)
+	}
+}
+
+func TestBroker_IPCRoundTripAndReload(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "getmygeo")
+	cfg1 := "config global 'main'\n\toption auto_update '0'\n\n" +
+		"config hook 'h1'\n\toption type 'service'\n\toption target 'dnsmasq'\n\tlist list 'ru'\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg1), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var (
+		mu    sync.Mutex
+		calls []CommandSpec
+	)
+	runner := NewHookRunner(HookRunnerOptions{
+		DefaultDebounce: 20 * time.Millisecond,
+		FileExists:      func(p string) bool { return p == "/etc/init.d/dnsmasq" },
+		Exec: func(_ context.Context, spec CommandSpec) error {
+			mu.Lock()
+			calls = append(calls, spec)
+			mu.Unlock()
+			return nil
+		},
+	})
+	defer runner.Close(context.Background())
+
+	b := New(Options{ConfigPath: cfgPath, Runner: runner})
+	if err := b.ReloadConfig(); err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+
+	cEnd, sEnd := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- b.ServeIPC(ctx, sEnd)
+	}()
+
+	client := NewChildClient(cEnd)
+	defer client.Close()
+
+	pingResp, err := client.Ping(ctx)
+	if err != nil || !pingResp.OK || pingResp.Hooks != 1 {
+		t.Fatalf("Ping = (%+v, %v), want OK=true Hooks=1", pingResp, err)
+	}
+
+	if err := client.TriggerHook(ctx, "ru", "", true); err != nil {
+		t.Fatalf("TriggerHook: %v", err)
+	}
+
+	// Control characters in list name are rejected.
+	if err := client.TriggerHook(ctx, "ru\nrm", "", true); err == nil {
+		t.Fatalf("expected error for control character in list name")
+	}
+
+	// Reload picks up a second hook from disk.
+	cfg2 := cfg1 + "\nconfig hook 'h2'\n\toption type 'dae'\n\tlist list 'vpn'\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg2), 0644); err != nil {
+		t.Fatalf("rewrite config: %v", err)
+	}
+	if err := client.Reload(ctx); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	pingResp, err = client.Ping(ctx)
+	if err != nil || pingResp.Hooks != 2 {
+		t.Fatalf("Ping after reload = (%+v, %v), want Hooks=2", pingResp, err)
+	}
+
+	if err := runner.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	mu.Lock()
+	if len(calls) != 1 || calls[0].Path != "/etc/init.d/dnsmasq" {
+		t.Fatalf("unexpected calls: %+v", calls)
+	}
+	mu.Unlock()
+
+	cancel()
+	_ = client.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeIPC err = %v", err)
+	}
+}

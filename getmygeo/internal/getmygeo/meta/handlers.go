@@ -182,6 +182,12 @@ func (h *Handlers) manifest(pnl *wireframe.Panel) wireframe.Handler[ManifestPayl
 		out := make([]ManifestCommand, 0, len(cmds))
 
 		for _, cmd := range cmds {
+			if cmd.Access == wireframe.AccessInternal && caller.Transport != "internal" {
+				continue
+			}
+			if cmd.Access == wireframe.AccessAdmin && caller.Transport == "rpcd" {
+				continue
+			}
 			// Skip only fields the author explicitly hid from
 			// public interfaces. Every other field is part of
 			// the wire contract and belongs in the manifest.

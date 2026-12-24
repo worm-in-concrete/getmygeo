@@ -35,7 +35,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.shutdown",
 			wireframe.Spec{
-				Access: wireframe.AccessWrite,
+				Access: wireframe.AccessAdmin,
 				Help:   "Gracefully stop the daemon",
 			},
 			nil,
@@ -73,6 +73,17 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			},
 			nil,
 			h.log,
+		)
+
+		wireframe.Register[HookTriggerPayload](
+			pnl,
+			"daemon.hook_trigger",
+			wireframe.Spec{
+				Access: wireframe.AccessInternal,
+				Help:   "Trigger post-update hooks (internal only)",
+			},
+			nil,
+			h.hookTrigger,
 		)
 	})
 }

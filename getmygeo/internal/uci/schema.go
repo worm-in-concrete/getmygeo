@@ -69,6 +69,10 @@ const (
 	// Config.Groups. The section name is the group name; the
 	// only field is a repeating list of member names.
 	SectionGroup
+
+	// SectionHook: each occurrence appends a fresh Hook to
+	// Config.Hooks. Executed only by the privileged broker.
+	SectionHook
 )
 
 // SectionSpec describes one config section type and its options.
@@ -101,6 +105,7 @@ func defaultSections() []SectionSpec {
 				{Key: "timezone", Kind: KindTimezone, Path: "Timezone"},
 				{Key: "proxy", Kind: KindString, Path: "Proxy"},
 				{Key: "user_agent", Kind: KindString, Path: "UserAgent"},
+				{Key: "daemon_user", Kind: KindString, Path: "DaemonUser"},
 				{Key: "timeout", Kind: KindInt, Path: "TimeoutSec", Min: 1},
 				{Key: "retries", Kind: KindInt, Path: "Retries", Min: 0, Max: 10},
 				{Key: "max_download_mb", Kind: KindInt, Path: "MaxDownloadMB", Min: 1},
@@ -150,6 +155,21 @@ func defaultSections() []SectionSpec {
 			Kind: SectionGroup,
 			Fields: []Field{
 				{Key: "member", Kind: KindStringList, Path: "Members"},
+			},
+		},
+		{
+			Type: "hook",
+			Kind: SectionHook,
+			Fields: []Field{
+				{Key: "name", Kind: KindString, Path: "Name"},
+				{Key: "enabled", Kind: KindBool, Path: "Enabled"},
+				{Key: "type", Kind: KindEnum, Path: "Type", Enum: ValidHookTypes},
+				{Key: "target", Kind: KindString, Path: "Target"},
+				{Key: "action", Kind: KindEnum, Path: "Action", Enum: ValidHookActions},
+				{Key: "command", Kind: KindString, Path: "Command"},
+				{Key: "debounce", Kind: KindInt, Path: "Debounce", Min: 0, Max: 300},
+				{Key: "list", Kind: KindStringList, Path: "Lists"},
+				{Key: "group", Kind: KindStringList, Path: "Groups"},
 			},
 		},
 	}

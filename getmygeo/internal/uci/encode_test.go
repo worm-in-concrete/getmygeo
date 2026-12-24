@@ -351,3 +351,50 @@ func TestEncode_Phase4FormatOptions(t *testing.T) {
 		t.Errorf("TargetPath = %q, want %q", l.TargetPath(got), want)
 	}
 }
+
+func TestEncode_Phase5HookAndDaemonUser(t *testing.T) {
+	cfg := &Config{
+		DaemonUser: "gmguser",
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		Hooks: []Hook{
+			{
+				Name:     "reload_dae",
+				Enabled:  true,
+				Type:     "dae",
+				Action:   "restart",
+				Debounce: 5,
+				Groups:   []string{"vpn"},
+			},
+			{
+				Name:    "reload_dns",
+				Enabled: false,
+				Type:    "service",
+				Target:  "dnsmasq",
+				Action:  "reload",
+				Lists:   []string{"ads", "ru"},
+			},
+		},
+	}
+
+	got := roundTrip(t, cfg)
+	if got.DaemonUser != "gmguser" {
+		t.Errorf("DaemonUser = %q, want gmguser", got.DaemonUser)
+	}
+	if len(got.Hooks) != 2 {
+		t.Fatalf("hooks = %d, want 2", len(got.Hooks))
+	}
+	h1 := got.FindHook("reload_dae")
+	if h1 == nil || !h1.Enabled || h1.Type != "dae" || h1.Action != "restart" || h1.Debounce != 5 {
+		t.Errorf("unexpected h1: %+v", h1)
+	}
+	h2 := got.FindHook("reload_dns")
+	if h2 == nil || h2.Enabled || h2.Type != "service" || h2.Target != "dnsmasq" || len(h2.Lists) != 2 {
+		t.Errorf("unexpected h2: %+v", h2)
+	}
+	if matched := got.HooksFor("ads", ""); len(matched) != 0 {
+		t.Errorf("disabled hook should not match: %+v", matched)
+	}
+	if matched := got.HooksFor("anything", "vpn"); len(matched) != 1 || matched[0].Name != "reload_dae" {
+		t.Errorf("unexpected group hook match: %+v", matched)
+	}
+}

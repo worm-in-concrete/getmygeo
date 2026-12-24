@@ -234,9 +234,11 @@ func (c *Config) indexOfGroup(name string) int {
 // использовать их и в schema.go, и в ValidateList ниже.
 // Дублирование строк рано или поздно расходится.
 var (
-	ValidListTypes  = []string{"ip", "domain"}
-	ValidOutTypes   = []string{"plain", "dat", "srs", "mrs", "json", "dnsmasq", "nftables", "adblock", "mihomo"}
-	ValidSplitModes = []string{"domain", "ip"}
+	ValidListTypes   = []string{"ip", "domain"}
+	ValidOutTypes    = []string{"plain", "dat", "srs", "mrs", "json", "dnsmasq", "nftables", "adblock", "mihomo"}
+	ValidSplitModes  = []string{"domain", "ip"}
+	ValidHookTypes   = []string{"service", "dae", "shell", "script"}
+	ValidHookActions = []string{"reload", "restart", "start", "stop", "reopen"}
 )
 
 // ValidListName проверяет имя списка. Правила совпадают с
@@ -367,6 +369,68 @@ func validateNoControl(field, s string) error {
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] == 0x7f {
 			return fmt.Errorf("invalid %s: contains control character", field)
+		}
+	}
+	return nil
+}
+
+// ValidServiceName verifies that an init.d service name contains only safe
+// identifier characters and cannot traverse paths.
+func ValidServiceName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	if strings.Contains(name, "..") || name[0] == '.' || name[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		if !isIdentChar(name[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateHook verifies a hook section before execution or persistence.
+func ValidateHook(h *Hook) error {
+	if !ValidListName(h.Name) {
+		return fmt.Errorf("invalid hook name %q", h.Name)
+	}
+	if !contains(ValidHookTypes, h.Type) {
+		return fmt.Errorf("invalid hook type %q", h.Type)
+	}
+	action := h.Action
+	if action == "" {
+		action = "reload"
+	}
+	if !contains(ValidHookActions, action) {
+		return fmt.Errorf("invalid hook action %q", action)
+	}
+	if h.Debounce < 0 || h.Debounce > 300 {
+		return fmt.Errorf("invalid hook debounce %d: want 0..300", h.Debounce)
+	}
+	switch h.Type {
+	case "service":
+		if !ValidServiceName(h.Target) {
+			return fmt.Errorf("invalid service target %q", h.Target)
+		}
+	case "dae":
+		if action != "reload" && action != "restart" {
+			return fmt.Errorf("invalid dae hook action %q: want reload or restart", action)
+		}
+	case "shell":
+		if strings.TrimSpace(h.Command) == "" {
+			return fmt.Errorf("shell hook command is required")
+		}
+		if strings.ContainsRune(h.Command, 0) {
+			return fmt.Errorf("invalid shell hook command: contains NUL byte")
+		}
+	case "script":
+		if strings.TrimSpace(h.Target) == "" {
+			return fmt.Errorf("script hook target is required")
+		}
+		if strings.ContainsRune(h.Target, 0) {
+			return fmt.Errorf("invalid script hook target: contains NUL byte")
 		}
 	}
 	return nil
