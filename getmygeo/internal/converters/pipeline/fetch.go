@@ -519,10 +519,28 @@ func sniff(head []byte, rawURL string) string {
 	switch {
 	case strings.HasSuffix(lower, ".srs"):
 		return "srs"
+	case strings.HasSuffix(lower, ".mrs"):
+		return "mrs"
 	case strings.HasSuffix(lower, ".dat"):
 		return "dat"
 	case strings.HasSuffix(lower, ".json"):
 		return "json"
+	case strings.HasSuffix(lower, ".yaml"), strings.HasSuffix(lower, ".yml"):
+		return "mihomo"
+	case strings.HasSuffix(lower, ".nft"):
+		return "nftables"
+	case strings.HasSuffix(lower, ".conf"):
+		s := string(head)
+		if strings.Contains(s, "server=/") ||
+			strings.Contains(s, "address=/") ||
+			strings.Contains(s, "nftset=/") ||
+			strings.Contains(s, "ipset=/") {
+			return "dnsmasq"
+		}
+	}
+
+	if len(head) >= 4 && head[0] == 'S' && head[1] == 'R' && head[2] == 'S' && head[3] >= 1 && head[3] <= 4 {
+		return "srs"
 	}
 
 	// Binary detection: any byte in the C0 control range other
@@ -532,6 +550,14 @@ func sniff(head []byte, rawURL string) string {
 		if c < 0x09 || (c > 0x0d && c < 0x20) {
 			return "dat"
 		}
+	}
+
+	s := strings.ToLower(string(head))
+	if strings.Contains(s, "[adblock") || (strings.Contains(s, "||") && strings.Contains(s, "^")) {
+		return "adblock"
+	}
+	if strings.Contains(s, "payload:") {
+		return "mihomo"
 	}
 	return "plain"
 }

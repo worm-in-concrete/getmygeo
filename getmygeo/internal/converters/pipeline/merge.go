@@ -11,6 +11,9 @@ import (
 
 	"getmygeo/internal/canonical"
 	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/converters/mrs"
+	"getmygeo/internal/converters/srs"
+	"getmygeo/internal/converters/textfmt"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/uci"
@@ -87,34 +90,100 @@ func stageCanonicalPlain(
 	if srcFmt == "plain" {
 		return srcPath, nil
 	}
-	if srcFmt != "dat" {
-		return "", fmt.Errorf("merge: unsupported source format %q", srcFmt)
-	}
 
-	tag := effectiveSelectTag(req.List)
 	outPath := filepath.Join(wsDir, outName)
 
-	data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
-	if err != nil {
-		return "", fmt.Errorf("merge: read dat source: %w", err)
-	}
-	if req.List.Type == "ip" {
-		sections, err := dat.DecodeGeoIPFile(data)
+	switch srcFmt {
+	case "dat":
+		tag := effectiveSelectTag(req.List)
+		data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
 		if err != nil {
-			return "", fmt.Errorf("merge: decode geoip: %w", err)
+			return "", fmt.Errorf("decode dat: read: %w", err)
 		}
-		if err := dat.WriteGeoIPPlain(sections, outPath, tag, req.Sandbox); err != nil {
+		if req.List.Type == "ip" {
+			sections, err := dat.DecodeGeoIPFile(data)
+			if err != nil {
+				return "", fmt.Errorf("decode geoip: %w", err)
+			}
+			if err := dat.WriteGeoIPPlain(sections, outPath, tag, req.Sandbox); err != nil {
+				return "", err
+			}
+			return outPath, nil
+		}
+		sections, err := dat.DecodeGeositeFile(data)
+		if err != nil {
+			return "", fmt.Errorf("decode geosite: %w", err)
+		}
+		if err := dat.WriteGeositeCanonical(sections, outPath, tag, req.Sandbox); err != nil {
 			return "", err
 		}
 		return outPath, nil
-	}
 
-	sections, err := dat.DecodeGeositeFile(data)
-	if err != nil {
-		return "", fmt.Errorf("merge: decode geosite: %w", err)
+	case "srs":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, _, err := srs.Decode(r, w)
+			return err
+		})
+	case "mrs":
+		return "", mrs.ErrUnsupported
+	case "json":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := textfmt.DecodeSingBoxJSON(r, w)
+			return err
+		})
+	case "dnsmasq":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := textfmt.DecodeDnsmasq(r, w)
+			return err
+		})
+	case "nftables":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := textfmt.DecodeNftables(r, w)
+			return err
+		})
+	case "adblock":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := textfmt.DecodeAdBlock(r, w)
+			return err
+		})
+	case "mihomo":
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := textfmt.DecodeMihomoYAML(r, w)
+			return err
+		})
+	default:
+		return "", fmt.Errorf("unsupported source format %q", srcFmt)
 	}
-	if err := dat.WriteGeositeCanonical(sections, outPath, tag, req.Sandbox); err != nil {
+}
+
+func streamDecodeToSandbox(
+	sb *sandbox.Sandbox,
+	srcPath string,
+	outPath string,
+	decode func(io.Reader, io.Writer) error,
+) (string, error) {
+	rc, err := sb.Open(sandbox.Tmp, srcPath)
+	if err != nil {
 		return "", err
+	}
+	defer rc.Close()
+
+	pr, pw := io.Pipe()
+	errCh := make(chan error, 1)
+	go func() {
+		derr := decode(rc, pw)
+		_ = pw.CloseWithError(derr)
+		errCh <- derr
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	decErr := <-errCh
+	if writeErr != nil {
+		return "", writeErr
+	}
+	if decErr != nil {
+		return "", decErr
 	}
 	return outPath, nil
 }

@@ -417,6 +417,8 @@ func (h *Handlers) applyList(
 				}
 				newList.Aggregate = existing.Aggregate
 				newList.SplitMode = existing.SplitMode
+				newList.FormatVersion = existing.FormatVersion
+				newList.FormatTarget = existing.FormatTarget
 			}
 			if err := cfg.ReplaceList(p.Name, newList); err != nil {
 				return err

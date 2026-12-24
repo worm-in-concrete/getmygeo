@@ -11,27 +11,29 @@ import (
 
 // List is one `config database` section.
 type List struct {
-	Section    string // label for logs: "cfg0391da" or "@database[0]"
-	Name       string
-	Enabled    bool
-	URL        string
-	OutType    string // plain | dat | srs
-	Path       string // custom target, empty means default
-	Type       string // ip | domain
-	Tag        string
-	Interval   int      // minutes; 0 means use the global interval
-	Timezone   string   // IANA name; empty means inherit from Config
-	At         string   // "HH:MM" in the list's timezone; if set, overrides Interval
-	Proxy      string   // optional per-list HTTP/SOCKS5 proxy URL override
-	UserAgent  string   // optional per-list User-Agent override
-	Headers    []string // optional custom HTTP headers ("Name: Value")
-	Sources    []string // optional extra source URLs merged with URL
-	SelectTag  string   // optional category/tag extracted from multi-tag sources (.dat)
-	AttrFilter []string // optional v2fly attribute predicates ("@cn", "@-ads")
-	Include    []string // optional local canonical rules appended after filtering
-	Exclude    []string // optional local canonical rules removed by key
-	Aggregate  bool     // merge overlapping/adjacent CIDRs and dedup domains
-	SplitMode  string   // optional mixed-list filter: "" | "domain" | "ip"
+	Section       string // label for logs: "cfg0391da" or "@database[0]"
+	Name          string
+	Enabled       bool
+	URL           string
+	OutType       string // plain | dat | srs | mrs | json | dnsmasq | nftables | adblock | mihomo
+	Path          string // custom target, empty means default
+	Type          string // ip | domain
+	Tag           string
+	Interval      int      // minutes; 0 means use the global interval
+	Timezone      string   // IANA name; empty means inherit from Config
+	At            string   // "HH:MM" in the list's timezone; if set, overrides Interval
+	Proxy         string   // optional per-list HTTP/SOCKS5 proxy URL override
+	UserAgent     string   // optional per-list User-Agent override
+	Headers       []string // optional custom HTTP headers ("Name: Value")
+	Sources       []string // optional extra source URLs merged with URL
+	SelectTag     string   // optional category/tag extracted from multi-tag sources (.dat)
+	AttrFilter    []string // optional v2fly attribute predicates ("@cn", "@-ads")
+	Include       []string // optional local canonical rules appended after filtering
+	Exclude       []string // optional local canonical rules removed by key
+	Aggregate     bool     // merge overlapping/adjacent CIDRs and dedup domains
+	SplitMode     string   // optional mixed-list filter: "" | "domain" | "ip"
+	FormatVersion int      // optional output format version (1..3 for json/srs)
+	FormatTarget  string   // optional format target (dnsmasq upstream/set, nft set name, mihomo behavior)
 }
 
 // Default fetch, state, and sanity check settings.
@@ -249,7 +251,17 @@ func (l *List) TargetPath(c *Config) string {
 			name = name + ".dat"
 		case "srs":
 			name = name + ".srs"
-		case "plain":
+		case "mrs":
+			name = name + ".mrs"
+		case "json":
+			name = name + ".json"
+		case "dnsmasq":
+			name = name + ".conf"
+		case "nftables":
+			name = name + ".nft"
+		case "mihomo":
+			name = name + ".yaml"
+		case "plain", "adblock":
 			name = name + ".txt"
 		}
 	}

@@ -192,6 +192,8 @@ func TestValidatePhase3ListOptions(t *testing.T) {
 		{Name: "bad-exc", URL: "https://x", Exclude: []string{"ok\x00bad"}},
 		{Name: "bad-src", Sources: []string{"https://x\n"}},
 		{Name: "bad-tag", URL: "https://x", SelectTag: "cn\n"},
+		{Name: "bad-fmt-ver", URL: "https://x", OutType: "json", FormatVersion: 4},
+		{Name: "bad-fmt-tgt", URL: "https://x", OutType: "dnsmasq", FormatTarget: "bad\n"},
 	}
 	for _, l := range bads {
 		if err := ValidateList(l); err == nil {
