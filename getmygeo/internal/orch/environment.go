@@ -4,7 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"getmygeo/internal/pipeline"
+	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/uci"
 )

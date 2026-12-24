@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  go:
+    name: Go (vet / test / build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: getmygeo
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Check formatting (gofmt)
+        continue-on-error: true
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "Files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test -race
+        run: go test -race -v ./...
+
+      - name: Build host (linux/amd64)
+        run: CGO_ENABLED=0 go build -o /tmp/getmygeo-amd64 ./cmd/getmygeo
+
+      - name: Cross-compile (linux/arm64)
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/getmygeo-arm64 ./cmd/getmygeo
+
+  web:
+    name: Web (test / build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run core tests and wrapped dev build test
+        run: npm run test:all
+
+      - name: Production build
+        run: npm run build
