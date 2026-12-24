@@ -210,3 +210,66 @@ func containsExactLine(data, line string) bool {
 	}
 	return false
 }
+
+func TestEncode_FetchAndStateOptions(t *testing.T) {
+	cfg := &Config{
+		Proxy:         "socks5h://127.0.0.1:1080",
+		UserAgent:     "getmygeo/test",
+		TimeoutSec:    120,
+		Retries:       4,
+		MaxDownloadMB: 128,
+		TmpDirs:       []string{"/tmp/getmygeo"},
+		OutputDirs:    []string{"/etc/dae"},
+		ConfigDirs:    []string{"/etc/dae/config.d"},
+		StateDirs:     []string{"/var/lib/getmygeo-custom"},
+		Lists: []List{
+			{
+				Name:      "geosite",
+				URL:       "https://example.com/geosite.dat",
+				Enabled:   true,
+				Type:      "domain",
+				OutType:   "dat",
+				Proxy:     "http://127.0.0.1:8080",
+				UserAgent: "custom-ua",
+				Headers: []string{
+					"Authorization: Bearer tok",
+					"Accept: application/octet-stream, */*",
+				},
+			},
+		},
+	}
+
+	got := roundTrip(t, cfg)
+
+	if got.Proxy != cfg.Proxy || got.UserAgent != cfg.UserAgent {
+		t.Errorf("global proxy/ua lost: %+v", got)
+	}
+	if got.TimeoutSec != 120 || got.Retries != 4 || got.MaxDownloadMB != 128 {
+		t.Errorf("global fetch ints lost: timeout=%d retries=%d maxMB=%d",
+			got.TimeoutSec, got.Retries, got.MaxDownloadMB)
+	}
+	if len(got.StateDirs) != 1 || got.StateDirs[0] != "/var/lib/getmygeo-custom" {
+		t.Errorf("StateDirs lost: %v", got.StateDirs)
+	}
+	l := got.FindList("geosite")
+	if l == nil {
+		t.Fatal("geosite missing")
+	}
+	if l.Proxy != "http://127.0.0.1:8080" || l.UserAgent != "custom-ua" {
+		t.Errorf("list proxy/ua lost: %+v", l)
+	}
+	if len(l.Headers) != 2 || l.Headers[1] != "Accept: application/octet-stream, */*" {
+		t.Errorf("list headers lost or comma-split: %q", l.Headers)
+	}
+}
+
+func TestEncode_RetriesZeroPreserved(t *testing.T) {
+	cfg := &Config{
+		Retries: 0,
+		TmpDirs: []string{"/tmp/getmygeo"},
+	}
+	got := roundTrip(t, cfg)
+	if got.Retries != 0 {
+		t.Errorf("Retries = %d, want 0", got.Retries)
+	}
+}

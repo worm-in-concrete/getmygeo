@@ -83,6 +83,21 @@ func writeGlobal(b *bytes.Buffer, cfg *Config) {
 	if cfg.Timezone != "" {
 		writeOption(b, "timezone", cfg.Timezone)
 	}
+	if cfg.Proxy != "" {
+		writeOption(b, "proxy", cfg.Proxy)
+	}
+	if cfg.UserAgent != "" {
+		writeOption(b, "user_agent", cfg.UserAgent)
+	}
+	if cfg.TimeoutSec > 0 && cfg.TimeoutSec != DefaultTimeoutSec {
+		writeOption(b, "timeout", strconv.Itoa(cfg.TimeoutSec))
+	}
+	if cfg.Retries != DefaultRetries {
+		writeOption(b, "retries", strconv.Itoa(cfg.Retries))
+	}
+	if cfg.MaxDownloadMB > 0 && cfg.MaxDownloadMB != DefaultMaxDownloadMB {
+		writeOption(b, "max_download_mb", strconv.Itoa(cfg.MaxDownloadMB))
+	}
 
 	b.WriteByte('\n')
 }
@@ -102,6 +117,9 @@ func writeSandbox(b *bytes.Buffer, cfg *Config) {
 	}
 	if len(cfg.ConfigDirs) > 0 {
 		writeOption(b, "path_configs_dir", strings.Join(cfg.ConfigDirs, ","))
+	}
+	if len(cfg.StateDirs) > 0 {
+		writeOption(b, "path_state_dir", strings.Join(cfg.StateDirs, ","))
 	}
 
 	b.WriteByte('\n')
@@ -143,6 +161,15 @@ func writeList(b *bytes.Buffer, l *List) {
 	}
 	if l.At != "" {
 		writeOption(b, "at", l.At)
+	}
+	if l.Proxy != "" {
+		writeOption(b, "proxy", l.Proxy)
+	}
+	if l.UserAgent != "" {
+		writeOption(b, "user_agent", l.UserAgent)
+	}
+	for _, h := range l.Headers {
+		writeListOption(b, "header", h)
 	}
 
 	b.WriteByte('\n')

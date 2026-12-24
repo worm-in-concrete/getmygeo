@@ -8,8 +8,8 @@ import (
 	"getmygeo/internal/sandbox"
 )
 
-// deploy moves the converted file from the workspace into its
-// final location.
+// deploy streams the converted file from the workspace into its
+// final location without buffering the entire artifact in RAM.
 //
 // The final location is one of two categories:
 //
@@ -26,14 +26,16 @@ import (
 func deploy(ctx context.Context, req Request, srcPath, finalPath string) (int64, error) {
 	list := req.List
 
-	data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
+	src, err := req.Sandbox.Open(sandbox.Tmp, srcPath)
 	if err != nil {
-		return 0, fmt.Errorf("deploy: read converted: %w", err)
+		return 0, fmt.Errorf("deploy: open converted: %w", err)
 	}
+	defer src.Close()
 
 	cat := targetCategory(list.OutType)
 
-	if err := req.Sandbox.WriteFileAtomic(cat, finalPath, data); err != nil {
+	size, err := req.Sandbox.WriteStreamAtomic(cat, finalPath, src)
+	if err != nil {
 		logging.L.ErrorContext(ctx, "deploy: write failed",
 			"list", list.Name,
 			"target", finalPath,
@@ -46,9 +48,9 @@ func deploy(ctx context.Context, req Request, srcPath, finalPath string) (int64,
 		"list", list.Name,
 		"target", finalPath,
 		"category", cat.String(),
-		"size", len(data))
+		"size", size)
 
-	return int64(len(data)), nil
+	return size, nil
 }
 
 // targetCategory maps an output format to the sandbox category

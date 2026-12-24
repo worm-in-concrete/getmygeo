@@ -236,6 +236,9 @@ func applyField(target reflect.Value, f Field, value, directive string) error {
 		if f.Min != 0 && n < f.Min {
 			return fmt.Errorf("must be >= %d, got %d", f.Min, n)
 		}
+		if f.Key == "retries" && n < 0 {
+			return fmt.Errorf("must be >= 0, got %d", n)
+		}
 		if f.Max != 0 && n > f.Max {
 			return fmt.Errorf("must be <= %d, got %d", f.Max, n)
 		}
@@ -247,6 +250,18 @@ func applyField(target reflect.Value, f Field, value, directive string) error {
 			field.Set(reflect.ValueOf(append(current, strings.TrimSpace(value))))
 		} else {
 			field.Set(reflect.ValueOf(splitComma(value)))
+		}
+
+	case KindRawStringList:
+		v := strings.TrimSpace(value)
+		if v == "" {
+			return nil
+		}
+		if directive == "list" {
+			current := field.Interface().([]string)
+			field.Set(reflect.ValueOf(append(current, v)))
+		} else {
+			field.Set(reflect.ValueOf([]string{v}))
 		}
 
 	case KindTimezone:

@@ -7,6 +7,7 @@ import (
 	"getmygeo/internal/converters/dat"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
+	"getmygeo/internal/orch"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/uci"
 )
@@ -58,6 +59,7 @@ func (h *Handlers) all(
 			l.Mtime = fi.Mtime
 			l.Size = fi.Size
 		}
+		h.attachMeta(&l)
 
 		if !matchesFilter(p.Filter, l) {
 			continue
@@ -121,6 +123,7 @@ func (h *Handlers) get(
 			l.Mtime = fi.Mtime
 			l.Size = fi.Size
 		}
+		h.attachMeta(&l)
 		return wireframe.NewData(ListGetResponse{List: l})
 	}
 	return wireframe.NewErrorf("list %q not found", p.Name)
@@ -288,10 +291,13 @@ func (h *Handlers) update(
 	caller wireframe.Caller,
 	p UpdatePayload,
 ) wireframe.Response {
-	status := h.app.Orch.Update(caller, p.Name)
+	status := h.app.Orch.UpdateWithOptions(caller, p.Name, orch.UpdateOptions{
+		Force: p.Force,
+	})
 
 	logging.L.DebugContext(ctx, "list: update",
 		"list", p.Name,
+		"force", p.Force,
 		"status", status,
 		"caller", caller.String(),
 	)
@@ -308,13 +314,16 @@ func (h *Handlers) update(
 func (h *Handlers) updateAll(
 	ctx context.Context,
 	caller wireframe.Caller,
-	_ UpdateAllPayload,
+	p UpdateAllPayload,
 ) wireframe.Response {
-	started, skipped := h.app.Orch.UpdateAll(caller)
+	started, skipped := h.app.Orch.UpdateAllWithOptions(caller, orch.UpdateOptions{
+		Force: p.Force,
+	})
 
 	logging.L.DebugContext(ctx, "list: update_all",
 		"started", started,
 		"skipped", skipped,
+		"force", p.Force,
 		"caller", caller.String(),
 	)
 
@@ -385,6 +394,15 @@ func (h *Handlers) applyList(
 				return err
 			}
 		} else {
+			// Preserve advanced fetch options configured in UCI when
+			// editing basic fields via list.set.
+			if existing := cfg.FindList(p.Name); existing != nil {
+				newList.Proxy = existing.Proxy
+				newList.UserAgent = existing.UserAgent
+				if len(existing.Headers) > 0 {
+					newList.Headers = append([]string(nil), existing.Headers...)
+				}
+			}
 			if err := cfg.ReplaceList(p.Name, newList); err != nil {
 				return err
 			}
@@ -437,6 +455,19 @@ func (h *Handlers) remove(
 		logging.L.WarnContext(ctx, "list: delete failed",
 			"name", p.Name, "err", err)
 		return wireframe.NewError(err)
+	}
+
+	if h.app.Orch != nil {
+		if ms := h.app.Orch.MetaStore(); ms != nil {
+			ms.Delete(p.Name)
+			_ = h.app.Orch.WithEnvironment(func(env *orch.Environment) error {
+				if err := ms.Save(env.Sandbox); err != nil {
+					logging.L.WarnContext(ctx, "list: state save failed after delete",
+						"name", p.Name, "err", err)
+				}
+				return nil
+			})
+		}
 	}
 
 	h.reload(ctx, "delete", p.Name)
@@ -506,5 +537,26 @@ func (h *Handlers) buildListInfo(cfg *uci.Config, name string) app.ListInfo {
 		info.Mtime = fi.Mtime
 		info.Size = fi.Size
 	}
+	h.attachMeta(&info)
 	return info
+}
+
+func (h *Handlers) attachMeta(info *app.ListInfo) {
+	if info == nil || h.app.Orch == nil {
+		return
+	}
+	ms := h.app.Orch.MetaStore()
+	if ms == nil {
+		return
+	}
+	e, ok := ms.Get(info.Name)
+	if !ok {
+		return
+	}
+	info.ETag = e.ETag
+	info.SHA256 = e.SHA256
+	info.LastChecked = e.LastChecked
+	info.LastUpdated = e.LastUpdated
+	info.LastError = e.LastError
+	info.RecordCount = e.RecordCount
 }

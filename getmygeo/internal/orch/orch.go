@@ -33,6 +33,7 @@ import (
 	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/protocol/wireframe"
+	"getmygeo/internal/state"
 	"getmygeo/internal/store"
 	"getmygeo/internal/uci"
 )
@@ -55,6 +56,11 @@ const runTimeout = 5 * time.Minute
 // number of dedicated goroutines.
 type Orch struct {
 	store *store.Store[audit.Entry]
+
+	// meta holds persistent per-list metadata (state.json). Optional:
+	// nil disables metadata persistence (useful in lightweight tests).
+	muMeta sync.RWMutex
+	meta   *state.Store
 
 	// env is the current consistent snapshot of config, sandbox,
 	// and scratch. It is read on every run and replaced on reload.
@@ -120,6 +126,20 @@ func New(
 		next:    make(map[string]scheduled),
 		wake:    make(chan struct{}, 1),
 	}
+}
+
+// SetMetaStore attaches the persistent metadata store (state.json).
+func (o *Orch) SetMetaStore(ms *state.Store) {
+	o.muMeta.Lock()
+	o.meta = ms
+	o.muMeta.Unlock()
+}
+
+// MetaStore returns the attached metadata store, or nil.
+func (o *Orch) MetaStore() *state.Store {
+	o.muMeta.RLock()
+	defer o.muMeta.RUnlock()
+	return o.meta
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -193,12 +213,24 @@ func (o *Orch) SetEnvironment(newEnv *Environment) {
 //  Update
 // ─────────────────────────────────────────────────────────────────────────
 
+// UpdateOptions controls per-run update behavior.
+type UpdateOptions struct {
+	// Force bypasses HTTP caching (If-None-Match/If-Modified-Since, 304)
+	// and sanity checks, while never bypassing sandbox confinement.
+	Force bool
+}
+
 // Update queues one list for update and returns immediately.
 //
 // The return value is a short status string suitable for a
 // response body: "started" when a new run was scheduled, or
 // "already_running" when the same list is already being updated.
 func (o *Orch) Update(caller wireframe.Caller, name string) string {
+	return o.UpdateWithOptions(caller, name, UpdateOptions{})
+}
+
+// UpdateWithOptions queues one list for update with explicit options.
+func (o *Orch) UpdateWithOptions(caller wireframe.Caller, name string, opts UpdateOptions) string {
 	if _, busy := o.inflight.LoadOrStore(name, struct{}{}); busy {
 		logging.L.Debug("orch: update skipped, already running",
 			"list", name,
@@ -211,11 +243,12 @@ func (o *Orch) Update(caller wireframe.Caller, name string) string {
 		defer o.wg.Done()
 		defer o.inflight.Delete(name)
 		defer logging.Recover(o.rootCtx)
-		o.run(caller, name)
+		o.run(caller, name, opts)
 	}()
 
 	logging.L.Info("orch: update queued",
 		"list", name,
+		"force", opts.Force,
 		"caller", caller.String())
 	return "started"
 }
@@ -223,6 +256,11 @@ func (o *Orch) Update(caller wireframe.Caller, name string) string {
 // UpdateAll queues every enabled list and returns the number of
 // runs started. Lists already inflight are counted as skipped.
 func (o *Orch) UpdateAll(caller wireframe.Caller) (started, skipped int) {
+	return o.UpdateAllWithOptions(caller, UpdateOptions{})
+}
+
+// UpdateAllWithOptions queues every enabled list with explicit options.
+func (o *Orch) UpdateAllWithOptions(caller wireframe.Caller, opts UpdateOptions) (started, skipped int) {
 	cfg := o.configSnapshot()
 
 	for i := range cfg.Lists {
@@ -230,7 +268,7 @@ func (o *Orch) UpdateAll(caller wireframe.Caller) (started, skipped int) {
 		if !l.Enabled || l.Name == "" {
 			continue
 		}
-		if o.Update(caller, l.Name) == "started" {
+		if o.UpdateWithOptions(caller, l.Name, opts) == "started" {
 			started++
 		} else {
 			skipped++
@@ -240,6 +278,7 @@ func (o *Orch) UpdateAll(caller wireframe.Caller) (started, skipped int) {
 	logging.L.Info("orch: update_all queued",
 		"started", started,
 		"skipped", skipped,
+		"force", opts.Force,
 		"caller", caller.String())
 	return started, skipped
 }
@@ -274,9 +313,9 @@ func (o *Orch) Wait() {
 // ─────────────────────────────────────────────────────────────────────────
 
 // run performs a single list update. It is always called from a
-// goroutine spawned by Update, so it owns its own timeout and its
-// own slice of the inflight map.
-func (o *Orch) run(caller wireframe.Caller, name string) {
+// goroutine spawned by UpdateWithOptions, so it owns its own timeout
+// and its own slice of the inflight map.
+func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 	ctx, cancel := context.WithTimeout(o.rootCtx, runTimeout)
 	defer cancel()
 
@@ -313,16 +352,38 @@ func (o *Orch) run(caller wireframe.Caller, name string) {
 		return
 	}
 
+	ms := o.MetaStore()
+	var metaSnap *state.Entry
+	if ms != nil {
+		if e, ok := ms.Get(name); ok {
+			cp := e
+			metaSnap = &cp
+		}
+	}
+
 	req := pipeline.Request{
 		List:     list,
 		Config:   cfg,
 		Sandbox:  env.Sandbox,
 		Scratch:  env.Scratch,
+		Force:    opts.Force,
+		Meta:     metaSnap,
 		Progress: o.progressFn(ctx, name, caller),
 	}
 
 	res, err := pipeline.Process(ctx, req)
+	now := time.Now().Unix()
 	if err != nil {
+		if ms != nil {
+			ms.Update(name, func(e *state.Entry) {
+				e.LastChecked = now
+				e.LastError = err.Error()
+			})
+			if saveErr := ms.Save(env.Sandbox); saveErr != nil {
+				logging.L.WarnContext(ctx, "orch: state save failed",
+					"list", name, "err", saveErr)
+			}
+		}
 		// pipeline.Process already emitted phase transitions with
 		// StateError for the phase that failed. Emitting a final
 		// entry here makes the error visible even if the phase
@@ -330,6 +391,38 @@ func (o *Orch) run(caller wireframe.Caller, name string) {
 		o.emit(ctx, name, "pipeline", audit.StateFailure,
 			err.Error(), caller)
 		return
+	}
+
+	if ms != nil {
+		if res.NotModified {
+			ms.Update(name, func(e *state.Entry) {
+				e.LastChecked = now
+				e.LastError = ""
+				e.NotModified = true
+				if res.ETag != "" {
+					e.ETag = res.ETag
+				}
+				if res.LastModified != "" {
+					e.LastModified = res.LastModified
+				}
+			})
+		} else {
+			ms.Update(name, func(e *state.Entry) {
+				e.LastChecked = now
+				e.LastUpdated = now
+				e.LastError = ""
+				e.NotModified = false
+				e.ETag = res.ETag
+				e.LastModified = res.LastModified
+				e.SHA256 = res.SHA256
+				e.Size = res.Size
+				e.SourceFormat = res.SourceFormat
+			})
+		}
+		if saveErr := ms.Save(env.Sandbox); saveErr != nil {
+			logging.L.WarnContext(ctx, "orch: state save failed",
+				"list", name, "err", saveErr)
+		}
 	}
 
 	// Schedule the next automatic run for this list, if auto-update
@@ -341,6 +434,7 @@ func (o *Orch) run(caller wireframe.Caller, name string) {
 	logging.L.InfoContext(ctx, "orch: run complete",
 		"list", name,
 		"size", res.Size,
+		"skipped", res.Skipped,
 		"duration", res.Duration,
 		"caller", caller.String())
 }

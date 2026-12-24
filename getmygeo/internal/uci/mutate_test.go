@@ -148,3 +148,24 @@ func TestValidGroupName_NoDots(t *testing.T) {
 		t.Error("dot should be allowed in list names")
 	}
 }
+
+func TestValidateProxyAndHeaders(t *testing.T) {
+	for _, good := range []string{"", "http://127.0.0.1:8080", "https://proxy.example:443", "socks5://127.0.0.1:1080", "socks5h://u:p@127.0.0.1:1080"} {
+		if err := ValidateProxy(good); err != nil {
+			t.Errorf("ValidateProxy(%q) unexpected error: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"ftp://127.0.0.1:21", "http://", "http://127.0.0.1\r\n"} {
+		if err := ValidateProxy(bad); err == nil {
+			t.Errorf("ValidateProxy(%q) expected error", bad)
+		}
+	}
+	if err := ValidateHeaders([]string{"Authorization: Bearer abc", "Accept: text/plain, */*"}); err != nil {
+		t.Errorf("valid headers rejected: %v", err)
+	}
+	for _, bad := range []string{"NoColon", ": val", "Bad Name: val", "Host: evil", "X-A: b\r\nX-C: d"} {
+		if err := ValidateHeaders([]string{bad}); err == nil {
+			t.Errorf("ValidateHeaders(%q) expected error", bad)
+		}
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"log/syslog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"syscall"
 	"time"
@@ -40,6 +41,7 @@ import (
 	"getmygeo/internal/orch"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/sandbox"
+	"getmygeo/internal/state"
 	"getmygeo/internal/store"
 	"getmygeo/internal/transports/rpcd"
 	"getmygeo/internal/transports/socket"
@@ -376,6 +378,7 @@ func runDaemon() {
 		"tmp_dirs", cfg.TmpDirs,
 		"output_dirs", cfg.OutputDirs,
 		"config_dirs", cfg.ConfigDirs,
+		"state_dirs", cfg.StateDirs,
 	)
 
 	// Build the initial environment before anything else touches
@@ -388,7 +391,14 @@ func runDaemon() {
 
 	ring := store.New[audit.Entry]()
 
+	metaStore := state.New(stateFilePath(cfg))
+	if err := metaStore.Load(env.Sandbox); err != nil {
+		logging.L.Warn("state: initial load failed, starting empty",
+			"path", metaStore.Path(), "err", err)
+	}
+
 	orchestrator := orch.New(ctx, ring, env, 2)
+	orchestrator.SetMetaStore(metaStore)
 	orchestrator.StartScheduler()
 
 	state := newAppState(configPath(), cfg)
@@ -470,11 +480,20 @@ func runDaemon() {
 // the original error is returned. This is the only place sandbox
 // and scratch are constructed, so the reload path and the initial
 // startup produce identical environments from identical configs.
+func stateFilePath(cfg *uci.Config) string {
+	dir := uci.DefaultStateDir
+	if len(cfg.StateDirs) > 0 && cfg.StateDirs[0] != "" {
+		dir = cfg.StateDirs[0]
+	}
+	return filepath.Join(dir, state.FileName)
+}
+
 func buildEnvironment(cfg *uci.Config) (*orch.Environment, error) {
 	sb, err := sandbox.New(sandbox.Roots{
 		Tmp:     cfg.TmpDirs,
 		Output:  cfg.OutputDirs,
 		Configs: cfg.ConfigDirs,
+		State:   cfg.StateDirs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: %w", err)
@@ -519,6 +538,16 @@ func reloadAll(path string, state *appState, o *orch.Orch) error {
 	// matter of taste — the panel first means a panic inside
 	// SetEnvironment would leave the panel on the old config.
 	state.Store(cfg)
+	if ms := o.MetaStore(); ms != nil {
+		nextPath := stateFilePath(cfg)
+		if ms.Path() != nextPath {
+			ms.SetPath(nextPath)
+			if err := ms.Load(env.Sandbox); err != nil {
+				logging.L.Warn("state: reload failed",
+					"path", nextPath, "err", err)
+			}
+		}
+	}
 	o.SetEnvironment(env)
 	logging.SetDebug(*flagDebug || cfg.Debug)
 	logging.SetFormat(pickFormat(cfg))
@@ -688,6 +717,9 @@ func runCheck() {
 	}
 	for _, r := range cfg.ConfigDirs {
 		fmt.Printf("  [configs] %s\n", r)
+	}
+	for _, r := range cfg.StateDirs {
+		fmt.Printf("  [state]   %s\n", r)
 	}
 
 	fmt.Println()
