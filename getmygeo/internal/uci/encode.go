@@ -98,6 +98,9 @@ func writeGlobal(b *bytes.Buffer, cfg *Config) {
 	if cfg.MaxDownloadMB > 0 && cfg.MaxDownloadMB != DefaultMaxDownloadMB {
 		writeOption(b, "max_download_mb", strconv.Itoa(cfg.MaxDownloadMB))
 	}
+	if cfg.MaxDropPct > 0 && cfg.MaxDropPct != DefaultMaxDropPct {
+		writeOption(b, "max_drop_pct", strconv.Itoa(cfg.MaxDropPct))
+	}
 
 	b.WriteByte('\n')
 }
@@ -170,6 +173,27 @@ func writeList(b *bytes.Buffer, l *List) {
 	}
 	for _, h := range l.Headers {
 		writeListOption(b, "header", h)
+	}
+	for _, s := range l.Sources {
+		writeListOption(b, "source", s)
+	}
+	if l.SelectTag != "" {
+		writeOption(b, "select_tag", l.SelectTag)
+	}
+	for _, a := range l.AttrFilter {
+		writeListOption(b, "attr_filter", a)
+	}
+	for _, inc := range l.Include {
+		writeListOption(b, "include", inc)
+	}
+	for _, exc := range l.Exclude {
+		writeListOption(b, "exclude", exc)
+	}
+	if l.Aggregate {
+		writeOption(b, "aggregate", "1")
+	}
+	if l.SplitMode != "" {
+		writeOption(b, "split_mode", l.SplitMode)
 	}
 
 	b.WriteByte('\n')

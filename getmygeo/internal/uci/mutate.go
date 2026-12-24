@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"getmygeo/internal/canonical"
 )
 
 // Мутации конфигурации. Все операции принимают *Config,
@@ -232,8 +234,9 @@ func (c *Config) indexOfGroup(name string) int {
 // использовать их и в schema.go, и в ValidateList ниже.
 // Дублирование строк рано или поздно расходится.
 var (
-	ValidListTypes = []string{"ip", "domain"}
-	ValidOutTypes  = []string{"plain", "dat", "srs"}
+	ValidListTypes  = []string{"ip", "domain"}
+	ValidOutTypes   = []string{"plain", "dat", "srs"}
+	ValidSplitModes = []string{"domain", "ip"}
 )
 
 // ValidListName проверяет имя списка. Правила совпадают с
@@ -293,7 +296,7 @@ func isIdentChar(c byte) bool {
 // могла бы отвергнуть file:// или относительный путь, которые
 // pipeline поддерживает.
 func ValidateList(l *List) error {
-	if strings.TrimSpace(l.URL) == "" {
+	if strings.TrimSpace(l.URL) == "" && len(l.Sources) == 0 {
 		return fmt.Errorf("url is required")
 	}
 	if l.Type != "" && !contains(ValidListTypes, l.Type) {
@@ -301,6 +304,9 @@ func ValidateList(l *List) error {
 	}
 	if l.OutType != "" && !contains(ValidOutTypes, l.OutType) {
 		return fmt.Errorf("invalid output_type %q", l.OutType)
+	}
+	if l.SplitMode != "" && !contains(ValidSplitModes, l.SplitMode) {
+		return fmt.Errorf("invalid split_mode %q", l.SplitMode)
 	}
 	if l.Interval < 0 {
 		return fmt.Errorf("interval must be >= 0")
@@ -323,6 +329,39 @@ func ValidateList(l *List) error {
 	}
 	if err := ValidateHeaders(l.Headers); err != nil {
 		return err
+	}
+	if err := validateNoControl("select_tag", l.SelectTag); err != nil {
+		return err
+	}
+	for _, s := range l.Sources {
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("invalid source: empty entry")
+		}
+		if err := validateNoControl("source", s); err != nil {
+			return err
+		}
+	}
+	if _, err := canonical.ParseAttrFilter(l.AttrFilter); err != nil {
+		return err
+	}
+	for _, line := range l.Include {
+		if _, _, err := canonical.ParseLine(line); err != nil {
+			return fmt.Errorf("invalid include rule %q: %w", line, err)
+		}
+	}
+	for _, line := range l.Exclude {
+		if _, _, err := canonical.ParseLine(line); err != nil {
+			return fmt.Errorf("invalid exclude rule %q: %w", line, err)
+		}
+	}
+	return nil
+}
+
+func validateNoControl(field, s string) error {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return fmt.Errorf("invalid %s: contains control character", field)
+		}
 	}
 	return nil
 }

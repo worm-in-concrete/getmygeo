@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"sort"
 	"strings"
@@ -51,37 +52,39 @@ func ParseGeoIPText(
 	logging.L.Debug("dat: parsing geoip text",
 		"path", path, "tag", tag, "category", cat.String())
 
-	data, err := sb.ReadFile(cat, path)
+	f, err := sb.Open(cat, path)
 	if err != nil {
 		return nil, err
 	}
+	defer f.Close()
 
 	var cidrs []CIDR
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	// GeoIP files can have very long lines in edge cases (a
-	// compressed IPv6 range, a URL in a comment). 1 MiB is well
-	// above anything realistic.
-	sc.Buffer(make([]byte, 64*1024), 1<<20)
+	br := bufio.NewReaderSize(f, 32*1024)
 	lineNum := 0
 
-	for sc.Scan() {
-		lineNum++
-		line := strings.TrimRight(sc.Text(), "\r")
-		if idx := strings.Index(line, "#"); idx >= 0 {
-			line = line[:idx]
+	for {
+		raw, err := br.ReadString('\n')
+		if len(raw) > 0 {
+			lineNum++
+			line := strings.TrimRight(raw, "\r\n")
+			if idx := strings.IndexByte(line, '#'); idx >= 0 {
+				line = line[:idx]
+			}
+			line = strings.TrimSpace(line)
+			if line != "" {
+				c, perr := parseCIDR(line)
+				if perr != nil {
+					return nil, fmt.Errorf("line %d: %w", lineNum, perr)
+				}
+				cidrs = append(cidrs, c)
+			}
 		}
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+		if err == io.EOF {
+			break
 		}
-		c, err := parseCIDR(line)
 		if err != nil {
-			return nil, fmt.Errorf("line %d: %w", lineNum, err)
+			return nil, fmt.Errorf("read error: %w", err)
 		}
-		cidrs = append(cidrs, c)
-	}
-	if err := sc.Err(); err != nil {
-		return nil, fmt.Errorf("read error: %w", err)
 	}
 
 	sort.Slice(cidrs, func(i, j int) bool {
@@ -94,14 +97,17 @@ func ParseGeoIPText(
 
 	logging.L.Info("dat: geoip text parsed",
 		"path", path, "tag", tag,
-		"cidrs", len(cidrs), "bytes", len(data))
+		"cidrs", len(cidrs), "lines", lineNum)
 
 	return GeoIPSections{strings.ToUpper(tag): cidrs}, nil
 }
 
-// parseCIDR normalizes an address or address/prefix string. IPv4
-// is always stored as 4 bytes, IPv6 as 16.
+// parseCIDR normalizes an address or address/prefix string (with an
+// optional canonical "cidr:" prefix). IPv4 is always stored as 4 bytes,
+// IPv6 as 16.
 func parseCIDR(s string) (CIDR, error) {
+	s = strings.TrimPrefix(s, "cidr:")
+	s = strings.TrimSpace(s)
 	if strings.Contains(s, "/") {
 		_, network, err := net.ParseCIDR(s)
 		if err != nil {

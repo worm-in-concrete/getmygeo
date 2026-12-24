@@ -111,23 +111,34 @@ func (c *countingReader) Read(p []byte) (int, error) {
 // Local sources (file:// or bare absolute paths) are always confined to
 // sandbox roots even when req.Force is true.
 func fetch(ctx context.Context, req Request, wsDir string) (fetchResult, error) {
+	return fetchURL(ctx, req, req.List.URL, wsDir, downloadName, true)
+}
+
+func fetchURL(
+	ctx context.Context,
+	req Request,
+	rawURL string,
+	wsDir string,
+	fileName string,
+	allowConditional bool,
+) (fetchResult, error) {
 	list := req.List
 
-	if list.URL == "" {
+	if rawURL == "" {
 		return fetchResult{}, fmt.Errorf("fetch: list %q has no URL", list.Name)
 	}
 
 	logging.L.DebugContext(ctx, "fetch: starting",
 		"list", list.Name,
-		"url", list.URL,
+		"url", rawURL,
 		"force", req.Force,
 		"utls", utlsEnabled,
 	)
 
-	opened, err := openSource(ctx, req)
+	opened, err := openSourceURL(ctx, req, rawURL, allowConditional)
 	if err != nil {
 		logging.L.ErrorContext(ctx, "fetch: open failed",
-			"list", list.Name, "url", list.URL, "err", err)
+			"list", list.Name, "url", rawURL, "err", err)
 		return fetchResult{}, fmt.Errorf("fetch: %w", err)
 	}
 	if opened.cleanup != nil {
@@ -166,8 +177,8 @@ func fetch(ctx context.Context, req Request, wsDir string) (fetchResult, error) 
 		return fetchResult{}, fmt.Errorf("fetch: source looks like HTML, not raw data (check URL)")
 	}
 
-	srcFmt := sniff(head, list.URL)
-	tmpPath := filepath.Join(wsDir, downloadName)
+	srcFmt := sniff(head, rawURL)
+	tmpPath := filepath.Join(wsDir, fileName)
 	maxBytes := effectiveMaxDownloadBytes(req.Config)
 
 	// Stream directly into the workspace file while computing SHA-256
@@ -208,13 +219,12 @@ type openedSource struct {
 	notModified  bool
 }
 
-// openSource opens either an HTTP(S) source (with proxy, headers,
+// openSourceURL opens either an HTTP(S) source (with proxy, headers,
 // conditional caching, and retries) or a sandboxed local file.
-func openSource(ctx context.Context, req Request) (openedSource, error) {
-	rawURL := req.List.URL
+func openSourceURL(ctx context.Context, req Request, rawURL string, allowConditional bool) (openedSource, error) {
 	switch {
 	case strings.HasPrefix(rawURL, "http://"), strings.HasPrefix(rawURL, "https://"):
-		return openHTTP(ctx, req)
+		return openHTTPURL(ctx, req, rawURL, allowConditional)
 
 	case strings.HasPrefix(rawURL, "file://"):
 		f, err := openSandboxedLocal(req.Sandbox, strings.TrimPrefix(rawURL, "file://"))
@@ -232,7 +242,7 @@ func openSource(ctx context.Context, req Request) (openedSource, error) {
 	}
 }
 
-func openHTTP(ctx context.Context, req Request) (openedSource, error) {
+func openHTTPURL(ctx context.Context, req Request, rawURL string, allowConditional bool) (openedSource, error) {
 	cfg := req.Config
 	list := req.List
 
@@ -274,7 +284,7 @@ func openHTTP(ctx context.Context, req Request) (openedSource, error) {
 		retries = 0
 	}
 
-	useConditional := !req.Force && req.Meta != nil &&
+	useConditional := allowConditional && !req.Force && req.Meta != nil &&
 		(req.Meta.ETag != "" || req.Meta.LastModified != "") &&
 		targetExists(req.Sandbox, list, cfg)
 
@@ -305,7 +315,7 @@ func openHTTP(ctx context.Context, req Request) (openedSource, error) {
 			}
 		}
 
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, list.URL, nil)
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			client.CloseIdleConnections()
 			return openedSource{}, err
