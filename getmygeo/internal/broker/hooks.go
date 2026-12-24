@@ -239,16 +239,27 @@ func (r *HookRunner) Flush(ctx context.Context) error {
 	}
 }
 
-// Close stops accepting new triggers, cancels pending timers, and waits for
-// running hooks to finish.
+// Close stops accepting new triggers, flushes pending debounced hooks, and
+// waits for all hook executions to finish (or ctx to expire).
 func (r *HookRunner) Close(ctx context.Context) error {
+	var due []HookEvent
+
 	r.mu.Lock()
 	r.closed = true
 	for name, p := range r.pending {
 		p.timer.Stop()
+		due = append(due, buildHookEvent(p))
 		delete(r.pending, name)
 	}
 	r.mu.Unlock()
+
+	for _, ev := range due {
+		r.wg.Add(1)
+		go func(ev HookEvent) {
+			defer r.wg.Done()
+			r.execute(ctx, ev)
+		}(ev)
+	}
 
 	done := make(chan struct{})
 	go func() {

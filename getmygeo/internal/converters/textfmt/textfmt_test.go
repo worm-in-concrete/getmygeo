@@ -71,6 +71,18 @@ func TestDnsmasqRoundTripAndValidation(t *testing.T) {
 	if _, err := EncodeDnsmasq(strings.NewReader(input), &bytes.Buffer{}, DnsmasqOptions{Directive: "server", Target: "1.1.1.1/bad"}); err == nil {
 		t.Fatal("expected target injection error")
 	}
+
+	var multi bytes.Buffer
+	if _, err := DecodeDnsmasq(strings.NewReader("server=/a.example/b.example/1.1.1.1\n"), &multi); err != nil {
+		t.Fatalf("DecodeDnsmasq multi-domain: %v", err)
+	}
+	if multi.String() != "domain:a.example\ndomain:b.example\n" {
+		t.Fatalf("multi-domain decoded = %q", multi.String())
+	}
+
+	if _, err := DecodeDnsmasq(strings.NewReader("server=/onlydomain\n"), &bytes.Buffer{}); err == nil {
+		t.Fatal("expected error for malformed dnsmasq directive")
+	}
 }
 
 func TestNftablesRoundTrip(t *testing.T) {

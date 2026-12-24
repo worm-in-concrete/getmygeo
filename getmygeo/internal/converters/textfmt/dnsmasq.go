@@ -140,10 +140,11 @@ func DecodeDnsmasq(r io.Reader, w io.Writer) (canonical.Stats, error) {
 		default:
 			return nil
 		}
-		domainsPart, _, ok := strings.Cut(rest, "/")
-		if !ok {
+		last := strings.LastIndexByte(rest, '/')
+		if last < 0 {
 			return fmt.Errorf("dnsmasq line %d: malformed directive %q", lineNum, line)
 		}
+		domainsPart := rest[:last]
 		for _, d := range strings.Split(domainsPart, "/") {
 			d = strings.TrimSpace(d)
 			if d == "" || d == "#" {

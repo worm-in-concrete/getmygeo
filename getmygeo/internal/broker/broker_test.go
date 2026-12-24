@@ -243,3 +243,43 @@ func TestBroker_IPCRoundTripAndReload(t *testing.T) {
 		t.Fatalf("ServeIPC err = %v", err)
 	}
 }
+
+func TestHookRunner_CloseFlushesPending(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		calls []CommandSpec
+	)
+	r := NewHookRunner(HookRunnerOptions{
+		DefaultDebounce: 5 * time.Second,
+		FileExists:      func(p string) bool { return p == "/etc/init.d/dae" },
+		Exec: func(_ context.Context, spec CommandSpec) error {
+			mu.Lock()
+			calls = append(calls, spec)
+			mu.Unlock()
+			return nil
+		},
+	})
+	r.SetHooks([]uci.Hook{
+		{Name: "reload_dae", Enabled: true, Type: "dae", Action: "reload", Lists: []string{"ru"}},
+	})
+
+	if trig, err := r.Trigger("ru", "", true); err != nil || trig != 1 {
+		t.Fatalf("Trigger = (%d, %v), want (1, nil)", trig, err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := r.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if trig, err := r.Trigger("ru", "", true); err != nil || trig != 0 {
+		t.Fatalf("Trigger after Close = (%d, %v), want (0, nil)", trig, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 1 || calls[0].Path != "/etc/init.d/dae" {
+		t.Fatalf("expected Close to flush 1 dae hook, got %+v", calls)
+	}
+}

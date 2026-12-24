@@ -8,6 +8,8 @@ import (
 
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
+	"getmygeo/internal/orch"
+	"getmygeo/internal/sandbox"
 	"getmygeo/internal/uci"
 )
 
@@ -29,6 +31,7 @@ import (
 type appState struct {
 	path string
 	cfg  atomic.Pointer[uci.Config]
+	orch atomic.Pointer[orch.Orch]
 }
 
 // newAppState builds a provider around an already-parsed
@@ -38,6 +41,12 @@ func newAppState(path string, cfg *uci.Config) *appState {
 	s := &appState{path: path}
 	s.cfg.Store(cfg)
 	return s
+}
+
+// SetOrch attaches the orchestrator so FileFor routes stat calls
+// through the active sandbox rather than raw os.Stat.
+func (s *appState) SetOrch(o *orch.Orch) {
+	s.orch.Store(o)
 }
 
 // Config returns the current configuration. Callers must not
@@ -222,7 +231,24 @@ func (s *appState) FileFor(name string) (app.FileInfo, bool) {
 	}
 
 	path := list.TargetPath(cfg)
-	info, err := os.Stat(path)
+	cat := sandbox.Output
+	if list.OutType == "srs" {
+		cat = sandbox.Configs
+	}
+
+	var (
+		info os.FileInfo
+		err  error
+	)
+	if o := s.orch.Load(); o != nil {
+		err = o.WithEnvironment(func(env *orch.Environment) error {
+			var serr error
+			info, serr = env.Sandbox.Stat(cat, path)
+			return serr
+		})
+	} else {
+		info, err = os.Stat(path)
+	}
 	if err != nil {
 		logging.L.Debug("provider: file not present",
 			"list", name, "path", path, "err", err)

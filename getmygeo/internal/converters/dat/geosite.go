@@ -292,14 +292,31 @@ func normalizeRules(rules []Rule) []Rule {
 		t int
 		v string
 	}
-	seen := make(map[key]bool, len(rules))
+	idx := make(map[key]int, len(rules))
 	dedup := make([]Rule, 0, len(rules))
 	for _, r := range rules {
 		k := key{r.Type, r.Value}
-		if !seen[k] {
-			seen[k] = true
-			dedup = append(dedup, r)
+		if pos, ok := idx[k]; ok {
+			if len(r.Attrs) > 0 {
+				if dedup[pos].Attrs == nil {
+					dedup[pos].Attrs = make(map[string]bool, len(r.Attrs))
+				}
+				for ak, av := range r.Attrs {
+					dedup[pos].Attrs[ak] = av
+				}
+			}
+			continue
 		}
+		var attrsCopy map[string]bool
+		if len(r.Attrs) > 0 {
+			attrsCopy = make(map[string]bool, len(r.Attrs))
+			for ak, av := range r.Attrs {
+				attrsCopy[ak] = av
+			}
+		}
+		r.Attrs = attrsCopy
+		idx[k] = len(dedup)
+		dedup = append(dedup, r)
 	}
 	sort.Slice(dedup, func(i, j int) bool {
 		if dedup[i].Type != dedup[j].Type {
@@ -325,6 +342,7 @@ func EncodeGeositeFile(sections GeositeSections, outPath string, sb *sandbox.San
 	sort.Strings(codes)
 
 	var b, site, dom, attr buf
+	var attrKeys []string
 
 	for _, code := range codes {
 		site.Reset()
@@ -337,15 +355,24 @@ func EncodeGeositeFile(sections GeositeSections, outPath string, sb *sandbox.San
 
 			// Attributes are repeated Attribute messages:
 			// key (field 1, string) and bool_value (field 2, varint).
-			for key, val := range r.Attrs {
-				attr.Reset()
-				attr.stringField(1, key)
-				if val {
-					attr.varintField(2, 1)
-				} else {
-					attr.varintField(2, 0)
+			// Sort keys so encoded bytes stay deterministic across runs.
+			if len(r.Attrs) > 0 {
+				attrKeys = attrKeys[:0]
+				for key := range r.Attrs {
+					attrKeys = append(attrKeys, key)
 				}
-				dom.message(3, attr)
+				sort.Strings(attrKeys)
+				for _, key := range attrKeys {
+					val := r.Attrs[key]
+					attr.Reset()
+					attr.stringField(1, key)
+					if val {
+						attr.varintField(2, 1)
+					} else {
+						attr.varintField(2, 0)
+					}
+					dom.message(3, attr)
+				}
 			}
 
 			site.message(2, dom)

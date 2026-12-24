@@ -232,3 +232,48 @@ func TestValidateHook(t *testing.T) {
 		}
 	}
 }
+
+func TestHooksSyncOnRenameAndRemove(t *testing.T) {
+	c := newConfig()
+	_ = c.AddList(&List{Name: "a", URL: "https://a"})
+	_ = c.AddList(&List{Name: "b", URL: "https://b"})
+	_ = c.AddGroup(&Group{Name: "vpn"})
+	_ = c.AddGroup(&Group{Name: "lan"})
+	c.Hooks = []Hook{
+		{
+			Name:    "h1",
+			Enabled: true,
+			Type:    "dae",
+			Lists:   []string{"a", "b"},
+			Groups:  []string{"vpn", "lan"},
+		},
+	}
+
+	if err := c.ReplaceList("a", &List{Name: "a2", URL: "https://a"}); err != nil {
+		t.Fatalf("ReplaceList rename: %v", err)
+	}
+	if len(c.Hooks[0].Lists) != 2 || c.Hooks[0].Lists[0] != "a2" || c.Hooks[0].Lists[1] != "b" {
+		t.Fatalf("hook lists after list rename = %v", c.Hooks[0].Lists)
+	}
+
+	if err := c.RemoveList("a2"); err != nil {
+		t.Fatalf("RemoveList: %v", err)
+	}
+	if len(c.Hooks[0].Lists) != 1 || c.Hooks[0].Lists[0] != "b" {
+		t.Fatalf("hook lists after list remove = %v", c.Hooks[0].Lists)
+	}
+
+	if err := c.ReplaceGroup("vpn", "proxy"); err != nil {
+		t.Fatalf("ReplaceGroup rename: %v", err)
+	}
+	if len(c.Hooks[0].Groups) != 2 || c.Hooks[0].Groups[0] != "proxy" || c.Hooks[0].Groups[1] != "lan" {
+		t.Fatalf("hook groups after group rename = %v", c.Hooks[0].Groups)
+	}
+
+	if err := c.RemoveGroup("proxy"); err != nil {
+		t.Fatalf("RemoveGroup: %v", err)
+	}
+	if len(c.Hooks[0].Groups) != 1 || c.Hooks[0].Groups[0] != "lan" {
+		t.Fatalf("hook groups after group remove = %v", c.Hooks[0].Groups)
+	}
+}
