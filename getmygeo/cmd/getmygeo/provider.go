@@ -113,6 +113,8 @@ func (s *appState) Lists() []app.ListInfo {
 			Path:     l.Path,
 			Tag:      l.Tag,
 			Interval: l.Interval,
+			Timezone: l.Timezone,
+			At:       l.At,
 			Target:   l.TargetPath(cfg),
 			OutType:  l.OutType,
 		})
@@ -235,17 +237,35 @@ func (s *appState) FileFor(name string) (app.FileInfo, bool) {
 }
 
 func (s *appState) GroupNames() []string {
-    cfg := s.cfg.Load()
-    if len(cfg.Groups) == 0 {
-        return nil
-    }
-    out := make([]string, 0, len(cfg.Groups))
-    for i := range cfg.Groups {
-        if cfg.Groups[i].Name != "" {
-            out = append(out, cfg.Groups[i].Name)
-        }
-    }
-    return out
+	cfg := s.cfg.Load()
+	if len(cfg.Groups) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(cfg.Groups))
+	for i := range cfg.Groups {
+		if cfg.Groups[i].Name != "" {
+			out = append(out, cfg.Groups[i].Name)
+		}
+	}
+	return out
+}
+
+func (s *appState) Groups() []app.GroupInfo {
+	cfg := s.cfg.Load()
+	out := make([]app.GroupInfo, 0, len(cfg.Groups))
+	for i := range cfg.Groups {
+		g := &cfg.Groups[i]
+		if g.Name == "" {
+			continue
+		}
+		members := make([]string, len(g.Members))
+		copy(members, g.Members)
+		out = append(out, app.GroupInfo{
+			Name:    g.Name,
+			Members: members,
+		})
+	}
+	return out
 }
 
 // ─────────────────────────────────────────────────────────────────────────

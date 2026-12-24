@@ -14,10 +14,14 @@
 // the concepts do.
 package group
 
+// ─── group.all ──────────────────────────────────────────────────────────
+
+type AllPayload struct{}
+
 // ─── group.create ───────────────────────────────────────────────────────
 
 type CreatePayload struct {
-    Name string `json:"name" cli:"positional,required" help:"Group name"`
+	Name string `json:"name" cli:"positional,required" help:"Group name"`
 }
 
 // ─── group.set ──────────────────────────────────────────────────────────
@@ -31,37 +35,41 @@ type CreatePayload struct {
 // module owns "which group am I in", and the group module only
 // owns "what is my name".
 type SetPayload struct {
-    Name    string `json:"name" cli:"positional,required" help:"Current name"`
-    NewName string `json:"new_name" cli:"--name,required" help:"New name"`
+	Name    string `json:"name" cli:"positional,required" help:"Current name"`
+	NewName string `json:"new_name" cli:"--name,required" help:"New name"`
 }
 
 // ─── group.delete ───────────────────────────────────────────────────────
 
 type DeletePayload struct {
-    Name string `json:"name" cli:"positional,required" help:"Group name"`
+	Name string `json:"name" cli:"positional,required" help:"Group name"`
 }
 
 // ─── responses ──────────────────────────────────────────────────────────
 
+type AllResponse struct {
+	Groups []GroupInfo `json:"groups"`
+}
+
 type CreateResponse struct {
-    Group GroupInfo `json:"group"`
+	Group GroupInfo `json:"group"`
 }
 
 type SetResponse struct {
-    Group GroupInfo `json:"group"`
+	Group GroupInfo `json:"group"`
 }
 
 type DeleteResponse struct {
-    Deleted string `json:"deleted"`
+	Deleted string `json:"deleted"`
 }
 
 // GroupInfo describes one group as seen by a handler.
 type GroupInfo struct {
-    Name string `json:"name"`
+	Name string `json:"name"`
 
-    // Members are the list names currently in this group, in
-    // the order they were added. A client that renders a group
-    // uses this to know which lists belong to it without
-    // cross-referencing every ListInfo.
-    Members []string `json:"members"`
+	// Members are the list names currently in this group, in
+	// the order they were added. A client that renders a group
+	// uses this to know which lists belong to it without
+	// cross-referencing every ListInfo.
+	Members []string `json:"members"`
 }

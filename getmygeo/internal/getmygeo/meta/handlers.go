@@ -5,8 +5,8 @@ import (
 	"runtime"
 
 	"getmygeo/internal/getmygeo/app"
-	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/logging"
+	"getmygeo/internal/protocol/wireframe"
 )
 
 // Handlers holds the dependencies the meta namespace needs. It is

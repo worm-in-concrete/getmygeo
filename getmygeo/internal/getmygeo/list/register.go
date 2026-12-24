@@ -18,23 +18,25 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"list.all",
 			wireframe.Spec{
-				Help: "List configured lists with their on-disk state",
+				Access: wireframe.AccessRead,
+				Help:   "List configured lists with their on-disk state",
 			},
 			nil,
 			h.all,
 		)
 
 		wireframe.Register[ListGetPayload](
-		    pnl,
-		    "list.get",
-		    wireframe.Spec{
-		        Help: "Fetch a single list by name",
-		    },
-		    []wireframe.Validator[ListGetPayload]{
-		        RequireName(func(p ListGetPayload) string { return p.Name }),
-		        RequireExists(func(p ListGetPayload) string { return p.Name }, a),
-		    },
-		    h.get,
+			pnl,
+			"list.get",
+			wireframe.Spec{
+				Access: wireframe.AccessRead,
+				Help:   "Fetch a single list by name",
+			},
+			[]wireframe.Validator[ListGetPayload]{
+				RequireName(func(p ListGetPayload) string { return p.Name }),
+				RequireExists(func(p ListGetPayload) string { return p.Name }, a),
+			},
+			h.get,
 		)
 
 		wireframe.Register[ListStatusPayload](
@@ -42,6 +44,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			"list.status",
 			wireframe.Spec{
 				Kind:    wireframe.KindAspect,
+				Access:  wireframe.AccessRead,
 				Aspects: []string{"status"},
 				Help:    "Aggregated status of all configured lists",
 			},
@@ -53,7 +56,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"list.inspect",
 			wireframe.Spec{
-				Help: "Decode a compiled file and return the tags it contains",
+				Access: wireframe.AccessRead,
+				Help:   "Decode a compiled file and return the tags it contains",
 			},
 			[]wireframe.Validator[InspectPayload]{
 				RequireExists(func(p InspectPayload) string { return p.Name }, a),
@@ -65,7 +69,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"list.update",
 			wireframe.Spec{
-				Help: "Queue an update for one list",
+				Access: wireframe.AccessWrite,
+				Help:   "Queue an update for one list",
 			},
 			[]wireframe.Validator[UpdatePayload]{
 				RequireName(func(p UpdatePayload) string { return p.Name }),
@@ -78,51 +83,55 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"list.update_all",
 			wireframe.Spec{
-				Help: "Queue updates for every enabled list",
+				Access: wireframe.AccessWrite,
+				Help:   "Queue updates for every enabled list",
 			},
 			nil,
 			h.updateAll,
 		)
 
 		wireframe.Register[SetPayload](
-		    pnl,
-		    "list.set",
-		    wireframe.Spec{
-		        Help: "Update an existing list",
-		    },
-		    []wireframe.Validator[SetPayload]{
-		        ValidateListPayload,
-		        RequireExists(func(p SetPayload) string { return p.Name }, a),
-		        RequireSandboxPath(a),
-		    },
-		    h.set,
+			pnl,
+			"list.set",
+			wireframe.Spec{
+				Access: wireframe.AccessWrite,
+				Help:   "Update an existing list",
+			},
+			[]wireframe.Validator[SetPayload]{
+				ValidateListPayload,
+				RequireExists(func(p SetPayload) string { return p.Name }, a),
+				RequireSandboxPath(a),
+			},
+			h.set,
 		)
 
 		wireframe.Register[SetPayload](
-		    pnl,
-		    "list.create",
-		    wireframe.Spec{
-		        Help: "Create a new list",
-		    },
-		    []wireframe.Validator[SetPayload]{
-		        ValidateListPayload,
-		        RequireUniqueList(a),
-		        RequireSandboxPath(a),
-		    },
-		    h.create,
+			pnl,
+			"list.create",
+			wireframe.Spec{
+				Access: wireframe.AccessWrite,
+				Help:   "Create a new list",
+			},
+			[]wireframe.Validator[SetPayload]{
+				ValidateListPayload,
+				RequireUniqueList(a),
+				RequireSandboxPath(a),
+			},
+			h.create,
 		)
 
 		wireframe.Register[DeletePayload](
-		    pnl,
-		    "list.delete",
-		    wireframe.Spec{
-		        Help: "Delete a list",
-		    },
-		    []wireframe.Validator[DeletePayload]{
-		        RequireName(func(p DeletePayload) string { return p.Name }),
-		        RequireDeleteExists(a),
-		    },
-		    h.remove,
+			pnl,
+			"list.delete",
+			wireframe.Spec{
+				Access: wireframe.AccessWrite,
+				Help:   "Delete a list",
+			},
+			[]wireframe.Validator[DeletePayload]{
+				RequireName(func(p DeletePayload) string { return p.Name }),
+				RequireDeleteExists(a),
+			},
+			h.remove,
 		)
 
 		// The list.help aspect: declares the "help" suffix for the
@@ -135,6 +144,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			"list.help",
 			wireframe.Spec{
 				Kind:    wireframe.KindAspect,
+				Access:  wireframe.AccessRead,
 				Aspects: []string{"help"},
 				Help:    "Show help for the list namespace",
 			},

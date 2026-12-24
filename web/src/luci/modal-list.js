@@ -150,9 +150,24 @@ function open(listOrNull, options) {
         },
 
         onSave: function (values) {
-            values.group = groupValue;
+            var intervalRaw = values.interval;
+            var payload = {
+                name: values.name,
+                enabled: !!values.enabled,
+                type: values.type,
+                url: values.url,
+                path: values.path || '',
+                tag: values.tag || '',
+                interval: intervalRaw === null || intervalRaw === undefined || intervalRaw === ''
+                    ? 0
+                    : Number(intervalRaw),
+                output_type: values.output_type,
+                timezone: src.timezone || '',
+                at: src.at || '',
+                group: groupValue || '',
+            };
             var tag = isEdit ? 'list.set' : 'list.create';
-            return api.call(tag, values).then(function (resp) {
+            return api.call(tag, payload).then(function (resp) {
                 if (!resp || resp.ok !== true) {
                     throw new Error((resp && resp.error) || 'request rejected');
                 }
@@ -165,6 +180,8 @@ function open(listOrNull, options) {
                 opts.onChanged(data && data.list);
             }
         },
+
+        onCancel: opts.onCancel,
     });
 }
 

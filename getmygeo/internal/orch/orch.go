@@ -30,8 +30,8 @@ import (
 	"time"
 
 	"getmygeo/internal/audit"
-	"getmygeo/internal/logging"
 	"getmygeo/internal/converters/pipeline"
+	"getmygeo/internal/logging"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/store"
 	"getmygeo/internal/uci"

@@ -28,7 +28,8 @@
                     "list.all",
                     "list.get",
                     "list.status",
-                    "list.help"
+                    "list.help",
+                    "group.all"
                 ]
             },
             "uci": [ "getmygeo" ]

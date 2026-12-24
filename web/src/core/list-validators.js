@@ -47,8 +47,14 @@ export function validateOutputType(v) {
 
 export function validateInterval(v) {
     if (v === null || v === undefined || v === '') return null;
-    var n = parseInt(v, 10);
-    if (isNaN(n) || n <= 0) return 'must be a positive integer';
+    if (typeof v === 'number') {
+        if (!Number.isInteger(v) || v <= 0) return 'must be a positive integer';
+        return null;
+    }
+    var s = String(v).trim();
+    if (!/^\d+$/.test(s)) return 'must be a positive integer';
+    var n = Number(s);
+    if (!Number.isSafeInteger(n) || n <= 0) return 'must be a positive integer';
     return null;
 }
 
@@ -80,6 +86,7 @@ export function validatePath(v, roots) {
     if (!v) return null;
     if (typeof v !== 'string') return 'must be a string';
     if (v.charAt(0) !== '/') return 'must be an absolute path';
+    if (/(^|\/)\.\.(\/|$)/.test(v)) return 'path must not contain ".."';
     if (!Array.isArray(roots) || roots.length === 0) return null;
 
     var clean = v.replace(/\/+$/, '');

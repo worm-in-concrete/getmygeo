@@ -12,6 +12,7 @@ import { decode, encode } from './envelope.js';
 import { createPoller } from './poller.js';
 import { createTasks } from './tasks.js';
 import { createEngine } from './engine.js';
+import { validateInterval, validatePath } from './list-validators.js';
 
 // ─── мини-runner ──────────────────────────────────────────────────────
 
@@ -774,6 +775,67 @@ await test('поллер требует onBatch', () => {
         () => createPoller({ wait: () => {}, onBatch: null }),
         /onBatch/,
     );
+});
+
+await test('поллер безопасно обрабатывает null/undefined результат wait', async () => {
+    let calls = 0;
+    const errors = [];
+    let poller;
+    poller = createPoller({
+        wait: async () => {
+            calls++;
+            if (calls === 1) return null;
+            if (calls === 2) return undefined;
+            poller.stop();
+            return { entries: [], newSession: false };
+        },
+        onBatch: () => {},
+        onError: (err) => errors.push(err),
+    });
+    poller.start();
+    await sleep(50);
+    assert.equal(errors.length, 0);
+    assert.ok(calls >= 2);
+});
+
+await test('поллер вызывает onNewSession при newSession: true', async () => {
+    let notified = 0;
+    let poller;
+    poller = createPoller({
+        wait: async () => {
+            return { entries: [], newSession: true };
+        },
+        onBatch: () => {},
+        onNewSession: () => {
+            notified++;
+            poller.stop();
+        },
+    });
+    poller.start();
+    await sleep(50);
+    assert.equal(notified, 1);
+});
+
+section('validators');
+
+await test('validateInterval принимает только положительные целые', () => {
+    assert.equal(validateInterval(''), null);
+    assert.equal(validateInterval(null), null);
+    assert.equal(validateInterval(60), null);
+    assert.equal(validateInterval('60'), null);
+    assert.ok(validateInterval('60abc'));
+    assert.ok(validateInterval('12.5'));
+    assert.ok(validateInterval('0'));
+    assert.ok(validateInterval('-5'));
+    assert.ok(validateInterval(0));
+    assert.ok(validateInterval(1.5));
+});
+
+await test('validatePath отклоняет .. traversal', () => {
+    assert.equal(validatePath('/usr/share/dae/geosite.dat', ['/usr/share/dae']), null);
+    assert.ok(validatePath('/usr/share/dae/../etc/passwd', ['/usr/share/dae']));
+    assert.ok(validatePath('/usr/share/dae/..', ['/usr/share/dae']));
+    assert.ok(validatePath('/etc/passwd', ['/usr/share/dae']));
 });
 
 // ─── итог ────────────────────────────────────────────────────────────

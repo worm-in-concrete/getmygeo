@@ -77,7 +77,7 @@ function validateDraft(draft) {
         var g = draft.groups[i];
         if (g.deleted) continue;
         if (!g.name) return _('empty group name');
-        if (!/^[a-zA-Z0-9._-]{1,64}$/.test(g.name)) {
+        if (!/^[a-zA-Z0-9_-]{1,64}$/.test(g.name)) {
             return _('invalid group name: ') + g.name;
         }
         if (seen[g.name]) return _('duplicate group: ') + g.name;
@@ -100,6 +100,60 @@ function buildOps(draft) {
         }
     });
 
+    // Resolve rename order / cycles (e.g. A<->B) safely via a
+    // temporary group name when a target name is currently held by
+    // another active group.
+    var activeRenameTargets = {};
+    var remainingRenames = [];
+    draft.groups.forEach(function (g) {
+        if (g.deleted || g.original === null || g.name === g.original) return;
+        remainingRenames.push({ from: g.original, to: g.name });
+        activeRenameTargets[g.name] = true;
+    });
+
+    if (remainingRenames.length > 0) {
+        var occupied = {};
+        draft.groups.forEach(function (g) {
+            if (g.original !== null) occupied[g.original] = true;
+        });
+        var staged = [];
+        var tmpIdx = 0;
+        function allocTmp() {
+            var candidate;
+            do {
+                candidate = '__gmg_tmp_' + (tmpIdx++);
+            } while (occupied[candidate] || activeRenameTargets[candidate]);
+            occupied[candidate] = true;
+            return candidate;
+        }
+
+        // First move any group whose target name is still occupied
+        // out of the way to a unique temporary name.
+        remainingRenames.forEach(function (r) {
+            if (occupied[r.to] && r.to !== r.from) {
+                var tmp = allocTmp();
+                renames.push({
+                    tag: 'group.set',
+                    payload: { name: r.from, new_name: tmp },
+                });
+                staged.push({ from: tmp, to: r.to });
+            } else {
+                renames.push({
+                    tag: 'group.set',
+                    payload: { name: r.from, new_name: r.to },
+                });
+                delete occupied[r.from];
+                occupied[r.to] = true;
+            }
+        });
+        staged.forEach(function (r) {
+            renames.push({
+                tag: 'group.set',
+                payload: { name: r.from, new_name: r.to },
+            });
+        });
+    }
+
     draft.groups.forEach(function (g) {
         if (g.deleted && g.original !== null) {
             deletes.push({
@@ -112,13 +166,6 @@ function buildOps(draft) {
             creates.push({
                 tag: 'group.create',
                 payload: { name: g.name },
-            });
-            return;
-        }
-        if (g.name !== g.original) {
-            renames.push({
-                tag: 'group.set',
-                payload: { name: g.original, new_name: g.name },
             });
         }
     });
@@ -150,6 +197,8 @@ function buildOps(draft) {
                     tag: info.tag || '',
                     interval: info.interval || 0,
                     output_type: info.output_type,
+                    timezone: info.timezone || '',
+                    at: info.at || '',
                     group: now || '',
                 },
             });
@@ -160,8 +209,12 @@ function buildOps(draft) {
 }
 
 function open(lists, groups, options) {
-    var opts = options || {};
     var draft = buildDraft(lists, groups);
+    openWithDraft(draft, options);
+}
+
+function openWithDraft(draft, options) {
+    var opts = options || {};
 
     var root = E('div', { 'class': 'gmg-groups-modal' });
     var bubblesEl = E('div', { 'class': 'gmg-groups-modal__bubbles' });
@@ -287,17 +340,25 @@ function open(lists, groups, options) {
                 m.open(null, {
                     defaultGroup: isUngrouped ? '' : group.name,
                     onChanged: function (list) {
-                        if (!list || !list.name) return;
-                        draft.listsByName[list.name] = {
-                            info: list,
-                            originalGroup: group.name || '',
-                        };
-                        group.members.push(list.name);
-                        renderAll();
-                        // Список уже создан на сервере. Главная
-                        // страница должна это увидеть, даже если
-                        // пользователь затем нажмёт Cancel.
-                        notifyChanged();
+                        if (list && list.name) {
+                            draft.listsByName[list.name] = {
+                                info: list,
+                                originalGroup: group.name || '',
+                            };
+                            group.members.push(list.name);
+                        }
+                        // Отмечаем, что на сервере уже есть изменения,
+                        // но не перезагружаем страницу, пока открыта
+                        // модалка групп — иначе потеряется черновик.
+                        dirtyFromChild = true;
+                        openWithDraft(draft, Object.assign({}, opts, {
+                            _dirty: true,
+                        }));
+                    },
+                    onCancel: function () {
+                        openWithDraft(draft, Object.assign({}, opts, {
+                            _dirty: dirtyFromChild,
+                        }));
                     },
                 });
             });
@@ -376,8 +437,11 @@ function open(lists, groups, options) {
         'class': 'cbi-button cbi-button-neutral gmg-btn gmg-btn--warn',
     }, _('Cancel'));
 
+    var dirtyFromChild = !!opts._dirty;
+
     btnCancel.addEventListener('click', function () {
         ui.hideModal();
+        if (dirtyFromChild) notifyChanged();
     });
 
     btnSave.addEventListener('click', function () {
@@ -388,10 +452,8 @@ function open(lists, groups, options) {
 
         var ops = buildOps(draft);
         if (ops.length === 0) {
-            // Нечего применять. Изменения от суб-модалок
-            // (если они были) уже отправлены через notifyChanged
-            // в момент своего успеха, так что молча закрываемся.
             ui.hideModal();
+            if (dirtyFromChild) notifyChanged();
             return;
         }
 

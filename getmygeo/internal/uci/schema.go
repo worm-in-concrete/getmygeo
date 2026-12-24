@@ -45,12 +45,12 @@ const (
 // Path resolves to an actual field, so a typo here fails fast with
 // a clear error rather than silently dropping a value at runtime.
 type Field struct {
-	Key   string
-	Kind  Kind
-	Path  string
-	Enum  []string // KindEnum only
-	Min   int      // KindInt only, 0 = no lower bound
-	Max   int      // KindInt only, 0 = no upper bound
+	Key  string
+	Kind Kind
+	Path string
+	Enum []string // KindEnum only
+	Min  int      // KindInt only, 0 = no lower bound
+	Max  int      // KindInt only, 0 = no upper bound
 }
 
 // SectionKind tells the parser where options inside a section go.
@@ -72,7 +72,7 @@ const (
 
 // SectionSpec describes one config section type and its options.
 type SectionSpec struct {
-	Type   string      // "global", "sandbox", "database"
+	Type   string // "global", "sandbox", "database"
 	Kind   SectionKind
 	Fields []Field
 }
@@ -93,19 +93,19 @@ func defaultSections() []SectionSpec {
 			Type: "global",
 			Kind: SectionGlobal,
 			Fields: []Field{
-				{Key: "debug",           Kind: KindBool,     Path: "Debug"},
-				{Key: "auto_update",     Kind: KindBool,     Path: "AutoUpdate"},
-				{Key: "update_on_boot",  Kind: KindBool,     Path: "UpdateOnBoot"},
-				{Key: "update_interval", Kind: KindInt,      Path: "UpdateInterval", Min: 1},
-				{Key: "timezone",        Kind: KindTimezone, Path: "Timezone"},
+				{Key: "debug", Kind: KindBool, Path: "Debug"},
+				{Key: "auto_update", Kind: KindBool, Path: "AutoUpdate"},
+				{Key: "update_on_boot", Kind: KindBool, Path: "UpdateOnBoot"},
+				{Key: "update_interval", Kind: KindInt, Path: "UpdateInterval", Min: 1},
+				{Key: "timezone", Kind: KindTimezone, Path: "Timezone"},
 			},
 		},
 		{
 			Type: "sandbox",
 			Kind: SectionGlobal,
 			Fields: []Field{
-				{Key: "path_tmp_dir",     Kind: KindStringList, Path: "TmpDirs"},
-				{Key: "path_output_dir",  Kind: KindStringList, Path: "OutputDirs"},
+				{Key: "path_tmp_dir", Kind: KindStringList, Path: "TmpDirs"},
+				{Key: "path_output_dir", Kind: KindStringList, Path: "OutputDirs"},
 				{Key: "path_configs_dir", Kind: KindStringList, Path: "ConfigDirs"},
 			},
 		},
@@ -113,16 +113,16 @@ func defaultSections() []SectionSpec {
 			Type: "database",
 			Kind: SectionList,
 			Fields: []Field{
-				{Key: "name",        Kind: KindString,   Path: "Name"},
-				{Key: "url",         Kind: KindString,   Path: "URL"},
-				{Key: "enabled",     Kind: KindBool,     Path: "Enabled"},
-				{Key: "type",        Kind: KindEnum,     Path: "Type",    Enum: []string{"ip", "domain"}},
-				{Key: "output_type", Kind: KindEnum,     Path: "OutType", Enum: []string{"plain", "dat", "srs"}},
-				{Key: "path",        Kind: KindString,   Path: "Path"},
-				{Key: "tag",         Kind: KindString,   Path: "Tag"},
-				{Key: "interval",    Kind: KindInt,      Path: "Interval", Min: 1},
-				{Key: "timezone",    Kind: KindTimezone, Path: "Timezone"},
-				{Key: "at",          Kind: KindTimeOfDay, Path: "At"},
+				{Key: "name", Kind: KindString, Path: "Name"},
+				{Key: "url", Kind: KindString, Path: "URL"},
+				{Key: "enabled", Kind: KindBool, Path: "Enabled"},
+				{Key: "type", Kind: KindEnum, Path: "Type", Enum: []string{"ip", "domain"}},
+				{Key: "output_type", Kind: KindEnum, Path: "OutType", Enum: []string{"plain", "dat", "srs"}},
+				{Key: "path", Kind: KindString, Path: "Path"},
+				{Key: "tag", Kind: KindString, Path: "Tag"},
+				{Key: "interval", Kind: KindInt, Path: "Interval", Min: 1},
+				{Key: "timezone", Kind: KindTimezone, Path: "Timezone"},
+				{Key: "at", Kind: KindTimeOfDay, Path: "At"},
 			},
 		},
 		{

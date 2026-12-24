@@ -22,10 +22,10 @@
 package redact
 
 import (
-    "crypto/rand"
-    "crypto/sha256"
-    "encoding/hex"
-    "sync"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"sync"
 )
 
 // hashLen is the length of the hex-encoded hash in characters.
@@ -35,20 +35,20 @@ import (
 const hashLen = 16
 
 var (
-    saltMu sync.RWMutex
-    salt   []byte
+	saltMu sync.RWMutex
+	salt   []byte
 )
 
 func init() {
-    s := make([]byte, 32)
-    if _, err := rand.Read(s); err != nil {
-        // crypto/rand.Read does not fail in practice on Linux or
-        // BSD. If it does, refusing to start is the right call:
-        // silently hashing without salt would make every hash of
-        // a known value (empty session, empty payload) predictable.
-        panic("redact: cannot read random salt: " + err.Error())
-    }
-    salt = s
+	s := make([]byte, 32)
+	if _, err := rand.Read(s); err != nil {
+		// crypto/rand.Read does not fail in practice on Linux or
+		// BSD. If it does, refusing to start is the right call:
+		// silently hashing without salt would make every hash of
+		// a known value (empty session, empty payload) predictable.
+		panic("redact: cannot read random salt: " + err.Error())
+	}
+	salt = s
 }
 
 // SetSalt replaces the process salt. Intended for tests, where
@@ -63,12 +63,12 @@ func init() {
 // exactly the bug a future runtime salt rotation would trigger
 // under load.
 func SetSalt(s []byte) {
-    if len(s) == 0 {
-        panic("redact: SetSalt with empty salt")
-    }
-    saltMu.Lock()
-    defer saltMu.Unlock()
-    salt = append([]byte(nil), s...)
+	if len(s) == 0 {
+		panic("redact: SetSalt with empty salt")
+	}
+	saltMu.Lock()
+	defer saltMu.Unlock()
+	salt = append([]byte(nil), s...)
 }
 
 // Session returns a short hash of a session identifier.
@@ -77,7 +77,7 @@ func SetSalt(s []byte) {
 // the absence of a session (CLI invocation, internal call) must not
 // look like "a session with a strange hash".
 func Session(id string) string {
-    return hashString(id)
+	return hashString(id)
 }
 
 // Digest returns a short cryptographic fingerprint of arbitrary
@@ -96,10 +96,10 @@ func Session(id string) string {
 // a json.RawMessage; converting to string only for the hash would
 // add an allocation on every call.
 func Digest(data []byte) string {
-    if len(data) == 0 {
-        return ""
-    }
-    return hashBytes(data)
+	if len(data) == 0 {
+		return ""
+	}
+	return hashBytes(data)
 }
 
 // User returns a short hash of a user identifier.
@@ -108,7 +108,7 @@ func Digest(data []byte) string {
 // for example, a stronger hash for user names — is visible in one
 // place and only one.
 func User(name string) string {
-    return hashString(name)
+	return hashString(name)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -116,22 +116,22 @@ func User(name string) string {
 // ─────────────────────────────────────────────────────────────────────────
 
 func hashString(s string) string {
-    if s == "" {
-        return ""
-    }
-    return hashBytes([]byte(s))
+	if s == "" {
+		return ""
+	}
+	return hashBytes([]byte(s))
 }
 
 func hashBytes(data []byte) string {
-    saltMu.RLock()
-    s := salt
-    saltMu.RUnlock()
+	saltMu.RLock()
+	s := salt
+	saltMu.RUnlock()
 
-    h := sha256.New()
-    h.Write(s)
-    h.Write(data)
+	h := sha256.New()
+	h.Write(s)
+	h.Write(data)
 
-    var buf [hashLen / 2]byte
-    hex.Encode(buf[:], h.Sum(nil)[:hashLen/2])
-    return string(buf[:])
+	var buf [hashLen / 2]byte
+	hex.Encode(buf[:], h.Sum(nil)[:hashLen/2])
+	return string(buf[:])
 }

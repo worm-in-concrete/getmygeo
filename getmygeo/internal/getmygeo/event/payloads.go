@@ -1,4 +1,3 @@
-
 // Package event implements the event.* namespace: reading the
 // audit ring, either in one shot or by long-polling.
 //

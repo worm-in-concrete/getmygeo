@@ -7,8 +7,15 @@ USE_PROCD=1
 PROG=/usr/bin/getmygeo
 
 start_service() {
+	local memlimit=""
+	[ -r /etc/default/getmygeo ] && . /etc/default/getmygeo
+	[ -z "$memlimit" ] && memlimit="${GOMEMLIMIT:-}"
+
 	procd_open_instance getmygeo
 	procd_set_param command "$PROG" daemon
+	if [ -n "$memlimit" ]; then
+		procd_set_param env GOMEMLIMIT="$memlimit"
+	fi
 	procd_set_param respawn 30 5 0
 	procd_set_param stdout 1
 	procd_set_param stderr 1

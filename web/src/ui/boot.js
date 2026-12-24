@@ -79,7 +79,7 @@ export function createApp({ root, api, actions }) {
         const spec = parseComplete(completeAttr);
 
         const task = tasks.create(tag, payload, function (t, event) {
-            if (matchesComplete(event, spec)) {
+            if (event.state === 'failure' || matchesComplete(event, spec)) {
                 log.debug('boot: task done', tag, event.state,
                     event.payload && event.payload.phase);
                 tasks.remove(t);

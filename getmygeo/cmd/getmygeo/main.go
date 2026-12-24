@@ -28,20 +28,21 @@ import (
 
 	"getmygeo/internal/audit"
 	"getmygeo/internal/cli"
+	"getmygeo/internal/converters/pipeline"
+	"getmygeo/internal/getmygeo/access"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/getmygeo/daemon"
 	"getmygeo/internal/getmygeo/event"
+	"getmygeo/internal/getmygeo/group"
 	"getmygeo/internal/getmygeo/list"
 	"getmygeo/internal/getmygeo/meta"
-	"getmygeo/internal/getmygeo/group"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
-	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/store"
-	"getmygeo/internal/transports/socket"
 	"getmygeo/internal/transports/rpcd"
+	"getmygeo/internal/transports/socket"
 	"getmygeo/internal/uci"
 )
 
@@ -54,24 +55,24 @@ var (
 
 // Command-line flags. Parsed once in main before any mode runs.
 var (
-    flagConfig   = flag.String("c", "",
-        "config path (default /etc/config/getmygeo or $GETMYGEO_CONFIG)")
-    flagSocket   = flag.String("s", "",
-        "socket path (default /var/run/getmygeo.sock or $GETMYGEO_SOCK)")
-    flagDebug    = flag.Bool("debug", false,
-        "force debug logging (overrides config)")
-    flagFormat   = flag.String("format", "",
-        "log format: text|json (overrides config)")
-    flagLogFile  = flag.String("logfile", defaultLogPath,
-        "log file path; '-' for syslog, 'stderr' for stderr")
-    flagLogClear = flag.Bool("clear", false,
-        "truncate the log file at startup")
+	flagConfig = flag.String("c", "",
+		"config path (default /etc/config/getmygeo or $GETMYGEO_CONFIG)")
+	flagSocket = flag.String("s", "",
+		"socket path (default /var/run/getmygeo.sock or $GETMYGEO_SOCK)")
+	flagDebug = flag.Bool("debug", false,
+		"force debug logging (overrides config)")
+	flagFormat = flag.String("format", "",
+		"log format: text|json (overrides config)")
+	flagLogFile = flag.String("logfile", defaultLogPath,
+		"log file path; '-' for syslog, 'stderr' for stderr")
+	flagLogClear = flag.Bool("clear", false,
+		"truncate the log file at startup")
 )
 
 const (
-    defaultConfigPath = "/etc/config/getmygeo"
-    defaultSocketPath = "/var/run/getmygeo.sock"
-    defaultLogPath    = "/var/log/getmygeo.log"
+	defaultConfigPath = "/etc/config/getmygeo"
+	defaultSocketPath = "/var/run/getmygeo.sock"
+	defaultLogPath    = "/var/log/getmygeo.log"
 )
 
 func main() {
@@ -136,9 +137,9 @@ func main() {
 
 func usage() {
 	fmt.Fprintln(os.Stderr,
-    "Usage: getmygeo [-c config] [-s socket] [-debug] [-format text|json]")
+		"Usage: getmygeo [-c config] [-s socket] [-debug] [-format text|json]")
 	fmt.Fprintln(os.Stderr,
-    "                 [-logfile path|-|stderr] [-clear] <command> [args]")
+		"                 [-logfile path|-|stderr] [-clear] <command> [args]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Daemon:")
 	fmt.Fprintln(os.Stderr, "  daemon              run the daemon in the foreground")
@@ -414,12 +415,8 @@ func runDaemon() {
 		StartedAt: time.Now(),
 	}
 
-	// The panel carries the global policy. Each module may add a
-	// command-level policy on top; both are consulted. For now,
-	// the global policy allows everything — access control is
-	// delegated to whatever the transport enforces (rpcd ACLs,
-	// socket uid) and to per-command policies as they appear.
-	pnl := wireframe.NewPanel(wireframe.AllowAllPolicy{})
+	// Enforce declared per-command Access levels via access.Policy.
+	pnl := wireframe.NewPanel(access.New())
 
 	// Install modules. Order does not matter for correctness:
 	// each Register is idempotent through a.Module, and module
@@ -523,47 +520,49 @@ func reloadAll(path string, state *appState, o *orch.Orch) error {
 	// SetEnvironment would leave the panel on the old config.
 	state.Store(cfg)
 	o.SetEnvironment(env)
+	logging.SetDebug(*flagDebug || cfg.Debug)
+	logging.SetFormat(pickFormat(cfg))
 
 	return nil
 }
 
 // pickSink selects the logging destination.
 func pickSink() logging.Sink {
-    switch *flagLogFile {
-    case "-":
-        if *flagLogClear {
-            logging.L.Warn("--clear ignored with --logfile=-")
-        }
-        sink, err := logging.NewSyslogSink("getmygeo", syslog.LOG_DAEMON)
-        if err != nil {
-            fmt.Fprintf(os.Stderr,
-                "syslog unavailable: %v. Falling back to stderr.\n", err)
-            return logging.NewStderrSink()
-        }
-        return sink
+	switch *flagLogFile {
+	case "-":
+		if *flagLogClear {
+			logging.L.Warn("--clear ignored with --logfile=-")
+		}
+		sink, err := logging.NewSyslogSink("getmygeo", syslog.LOG_DAEMON)
+		if err != nil {
+			fmt.Fprintf(os.Stderr,
+				"syslog unavailable: %v. Falling back to stderr.\n", err)
+			return logging.NewStderrSink()
+		}
+		return sink
 
-    case "stderr":
-        if *flagLogClear {
-            logging.L.Warn("--clear ignored with --logfile=stderr")
-        }
-        return logging.NewStderrSink()
-    }
+	case "stderr":
+		if *flagLogClear {
+			logging.L.Warn("--clear ignored with --logfile=stderr")
+		}
+		return logging.NewStderrSink()
+	}
 
-    flags := os.O_CREATE | os.O_WRONLY
-    if *flagLogClear {
-        flags |= os.O_TRUNC
-    } else {
-        flags |= os.O_APPEND
-    }
+	flags := os.O_CREATE | os.O_WRONLY
+	if *flagLogClear {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_APPEND
+	}
 
-    file, err := os.OpenFile(*flagLogFile, flags, 0644)
-    if err != nil {
-        fmt.Fprintf(os.Stderr,
-            "cannot open %s: %v. Falling back to stderr.\n",
-            *flagLogFile, err)
-        return logging.NewStderrSink()
-    }
-    return logging.NewOwnedWriterSink(file)
+	file, err := os.OpenFile(*flagLogFile, flags, 0644)
+	if err != nil {
+		fmt.Fprintf(os.Stderr,
+			"cannot open %s: %v. Falling back to stderr.\n",
+			*flagLogFile, err)
+		return logging.NewStderrSink()
+	}
+	return logging.NewOwnedWriterSink(file)
 }
 
 // pickFormat selects the log format.
