@@ -3,8 +3,11 @@ name: CI
 on:
   push:
     branches: ['**']
+    tags: ['v*']
   pull_request:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 jobs:
@@ -23,12 +26,14 @@ jobs:
           cache: false
 
       - name: Check formatting (gofmt)
-        continue-on-error: true
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
             echo "Files need gofmt:"
             echo "$unformatted"
+            echo "===GOFMT_DIFF_START==="
+            gofmt -d .
+            echo "===GOFMT_DIFF_END==="
             exit 1
           fi
 
@@ -42,6 +47,7 @@ jobs:
         run: CGO_ENABLED=0 go build -o /tmp/getmygeo-amd64 ./cmd/getmygeo
 
       - name: Cross-compile (linux/arm64)
+        if: github.event_name == 'workflow_dispatch' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/getmygeo-arm64 ./cmd/getmygeo
 
   web:
