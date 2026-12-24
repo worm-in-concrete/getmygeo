@@ -2,9 +2,7 @@ package list
 
 import (
 	"context"
-	"sort"
 
-	"getmygeo/internal/converters/dat"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
@@ -218,39 +216,16 @@ func (h *Handlers) inspect(
 		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
 	}
 
-	data, err := h.app.ReadOutputFile(target)
+	tags, err := h.app.InspectDatTags(p.Name, target, typ)
 	if err != nil {
-		logging.L.WarnContext(ctx, "list: inspect read failed",
+		logging.L.WarnContext(ctx, "list: inspect failed",
 			"list", p.Name, "path", target, "err", err)
-		return wireframe.NewErrorf("read %s: %v", target, err)
+		return wireframe.NewErrorf("inspect %s: %v", target, err)
 	}
-
-	// Decode depends on the source type. Both decoders take bytes
-	// and return a structured map; only the key set matters here.
-	var tags []string
-	if typ == "ip" {
-		sections, err := dat.DecodeGeoIPFile(data)
-		if err != nil {
-			return wireframe.NewErrorf("decode geoip: %v", err)
-		}
-		for code := range sections {
-			tags = append(tags, code)
-		}
-	} else {
-		sections, err := dat.DecodeGeositeFile(data)
-		if err != nil {
-			return wireframe.NewErrorf("decode geosite: %v", err)
-		}
-		for code := range sections {
-			tags = append(tags, code)
-		}
-	}
-	sort.Strings(tags)
 
 	logging.L.DebugContext(ctx, "list: inspected",
 		"list", p.Name,
 		"tags", len(tags),
-		"bytes", len(data),
 	)
 
 	return wireframe.NewData(InspectResponse{
@@ -425,6 +400,10 @@ func (h *Handlers) applyList(
 		return wireframe.NewError(err)
 	}
 
+	if !isCreate {
+		h.app.RemoveInspectIndex(newList.Name)
+	}
+
 	op := "set"
 	if isCreate {
 		op = "create"
@@ -477,6 +456,7 @@ func (h *Handlers) remove(
 		}
 	}
 
+	h.app.RemoveInspectIndex(p.Name)
 	h.reload(ctx, "delete", p.Name)
 
 	logging.L.InfoContext(ctx, "list: deleted",

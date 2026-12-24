@@ -96,25 +96,8 @@ func stageCanonicalPlain(
 	switch srcFmt {
 	case "dat":
 		tag := effectiveSelectTag(req.List)
-		data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
-		if err != nil {
-			return "", fmt.Errorf("decode dat: read: %w", err)
-		}
-		if req.List.Type == "ip" {
-			sections, err := dat.DecodeGeoIPFile(data)
-			if err != nil {
-				return "", fmt.Errorf("decode geoip: %w", err)
-			}
-			if err := dat.WriteGeoIPPlain(sections, outPath, tag, req.Sandbox); err != nil {
-				return "", err
-			}
-			return outPath, nil
-		}
-		sections, err := dat.DecodeGeositeFile(data)
-		if err != nil {
-			return "", fmt.Errorf("decode geosite: %w", err)
-		}
-		if err := dat.WriteGeositeCanonical(sections, outPath, tag, req.Sandbox); err != nil {
+		idxPath := filepath.Join(wsDir, outName+".idx")
+		if _, err := extractDatTagToSandbox(req.Sandbox, srcPath, outPath, idxPath, req.List.Type, tag, true); err != nil {
 			return "", err
 		}
 		return outPath, nil
@@ -186,6 +169,75 @@ func streamDecodeToSandbox(
 		return "", decErr
 	}
 	return outPath, nil
+}
+
+// extractDatTagToSandbox builds a temporary section index inside
+// sandbox.Tmp (within the run workspace so defer cleanup removes it),
+// seeks directly to the requested tag, and streams decoded records to
+// outPath with O(1) memory.
+func extractDatTagToSandbox(
+	sb *sandbox.Sandbox,
+	srcPath string,
+	outPath string,
+	idxPath string,
+	listType string,
+	tag string,
+	canonicalOut bool,
+) (int, error) {
+	format := "geosite"
+	if listType == "ip" {
+		format = "geoip"
+	}
+
+	info, err := sb.Stat(sandbox.Tmp, srcPath)
+	if err != nil {
+		return 0, fmt.Errorf("decode %s: stat: %w", format, err)
+	}
+
+	rs, err := sb.OpenReadSeek(sandbox.Tmp, srcPath)
+	if err != nil {
+		return 0, fmt.Errorf("decode %s: open: %w", format, err)
+	}
+	defer rs.Close()
+
+	idx, err := dat.BuildIndex(rs, format, info.Size(), info.ModTime().UnixNano(), "")
+	if err != nil {
+		return 0, fmt.Errorf("decode %s: index: %w", format, err)
+	}
+	if err := dat.SaveIndex(sb, sandbox.Tmp, idxPath, idx); err != nil {
+		return 0, fmt.Errorf("decode %s: save temp index: %w", format, err)
+	}
+
+	pr, pw := io.Pipe()
+	type extRes struct {
+		count int
+		err   error
+	}
+	resCh := make(chan extRes, 1)
+	go func() {
+		var (
+			n    int
+			eerr error
+		)
+		if format == "geoip" {
+			n, eerr = dat.ExtractGeoIPPlainStream(rs, idx, tag, pw)
+		} else {
+			n, eerr = dat.ExtractGeositeStream(rs, idx, tag, pw, canonicalOut)
+		}
+		_ = pw.CloseWithError(eerr)
+		resCh <- extRes{count: n, err: eerr}
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	er := <-resCh
+	if writeErr != nil {
+		return er.count, writeErr
+	}
+	if er.err != nil {
+		return er.count, er.err
+	}
+	return er.count, nil
 }
 
 // mergeSources is a thin orchestrator wrapper over fetchURL and

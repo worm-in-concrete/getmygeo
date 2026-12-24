@@ -40,12 +40,18 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
 	"getmygeo/internal/audit"
+	"getmygeo/internal/converters/dat"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
 	"getmygeo/internal/sandbox"
@@ -279,6 +285,96 @@ func (a *App) ReadConfigFile(path string) ([]byte, error) {
 // that the pipeline writes.
 func (a *App) ReadTmpFile(path string) ([]byte, error) {
 	return a.ReadSandboxFile(sandbox.Tmp, path)
+}
+
+// InspectDatTags returns sorted section tags for a compiled .dat file
+// in sandbox.Output using streaming indexing (O(number of tags) RAM).
+//
+// A persistent .idx sidecar is maintained under sandbox.State strictly
+// for this user-facing inspect operation so VPN core output directories
+// stay clean and intermediate pipeline runs never leave sidecars behind.
+func (a *App) InspectDatTags(listName, targetPath, typ string) ([]string, error) {
+	if a.Orch == nil {
+		return nil, fmt.Errorf("app: no orchestrator configured")
+	}
+
+	format := "geosite"
+	if typ == "ip" {
+		format = "geoip"
+	}
+
+	var tags []string
+	err := a.Orch.WithEnvironment(func(env *orch.Environment) error {
+		info, err := env.Sandbox.Stat(sandbox.Output, targetPath)
+		if err != nil {
+			return err
+		}
+		size := info.Size()
+		mtime := info.ModTime().UnixNano()
+
+		sidecarPath, hasSidecar := inspectSidecarPath(env.Sandbox, listName)
+		if hasSidecar {
+			if cached, ok := dat.LoadIndex(env.Sandbox, sandbox.State, sidecarPath, format, size, mtime, ""); ok {
+				tags = cached.Tags()
+				return nil
+			}
+		}
+
+		rs, err := env.Sandbox.OpenReadSeek(sandbox.Output, targetPath)
+		if err != nil {
+			return err
+		}
+		defer rs.Close()
+
+		idx, err := dat.BuildIndex(rs, format, size, mtime, "")
+		if err != nil {
+			return err
+		}
+		if hasSidecar {
+			if serr := dat.SaveIndex(env.Sandbox, sandbox.State, sidecarPath, idx); serr != nil {
+				logging.L.Debug("app: inspect sidecar save skipped",
+					"list", listName, "path", sidecarPath, "err", serr)
+			}
+		}
+		tags = idx.Tags()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return tags, nil
+}
+
+// RemoveInspectIndex deletes the cached list.inspect .idx sidecar for
+// listName if present. Missing files and unconfigured State roots are
+// ignored.
+func (a *App) RemoveInspectIndex(listName string) {
+	if a.Orch == nil || listName == "" {
+		return
+	}
+	_ = a.Orch.WithEnvironment(func(env *orch.Environment) error {
+		sidecarPath, ok := inspectSidecarPath(env.Sandbox, listName)
+		if !ok {
+			return nil
+		}
+		if err := env.Sandbox.Remove(sandbox.State, sidecarPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logging.L.Debug("app: inspect sidecar remove skipped",
+				"list", listName, "path", sidecarPath, "err", err)
+		}
+		return nil
+	})
+}
+
+func inspectSidecarPath(sb *sandbox.Sandbox, listName string) (string, bool) {
+	if sb == nil || listName == "" {
+		return "", false
+	}
+	stateRoot := sb.Root(sandbox.State)
+	if stateRoot == "" {
+		return "", false
+	}
+	sum := sha256.Sum256([]byte(listName))
+	return filepath.Join(stateRoot, "inspect", hex.EncodeToString(sum[:8])+".idx"), true
 }
 
 // SandboxRoots — прокси к Config.SandboxRoots. Возвращает
