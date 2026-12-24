@@ -70,7 +70,7 @@ import (
 // invoke Execute simultaneously, and each will call Allow once
 // per applicable policy.
 type Policy interface {
-	Allow(ctx context.Context, caller Caller, tag string) error
+	Allow(ctx context.Context, caller Caller, cmd CommandInfo) error
 }
 
 // AllowAllPolicy permits every request.
@@ -81,7 +81,7 @@ type Policy interface {
 // panel itself adds no additional rule.
 type AllowAllPolicy struct{}
 
-func (AllowAllPolicy) Allow(context.Context, Caller, string) error { return nil }
+func (AllowAllPolicy) Allow(context.Context, Caller, CommandInfo) error { return nil }
 
 // ─────────────────────────────────────────────────────────────────────────
 //  Panel
@@ -269,8 +269,9 @@ func (p *Panel) Execute(ctx context.Context, caller Caller, req Request) (resp R
 	// knowledge of what its own tag needs. A nil policy means
 	// "no additional rule at this level" and falls through to
 	// the panel policy.
+	info := cmd.Info()
 	if cmd.Policy != nil {
-		if err := cmd.Policy.Allow(ctx, caller, req.Tag); err != nil {
+		if err := cmd.Policy.Allow(ctx, caller, info); err != nil {
 			logging.L.Debug("wireframe: command policy rejected",
 				"tag", req.Tag,
 				"caller", caller.String(),
@@ -285,7 +286,7 @@ func (p *Panel) Execute(ctx context.Context, caller Caller, req Request) (resp R
 	// questions and both must agree. This makes the panel the
 	// last line of defence — a command that declares itself
 	// wide-open is still subject to whatever the panel enforces.
-	if err := p.policy.Allow(ctx, caller, req.Tag); err != nil {
+	if err := p.policy.Allow(ctx, caller, info); err != nil {
 		logging.L.Debug("wireframe: panel policy rejected",
 			"tag", req.Tag,
 			"caller", caller.String(),

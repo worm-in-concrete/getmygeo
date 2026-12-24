@@ -69,6 +69,33 @@ func (k Kind) String() string {
 	}
 }
 
+// AccessLevel classifies the minimum privilege tier required to invoke a command.
+// Zero value (AccessUnset) fails closed in access policies.
+type AccessLevel int
+
+const (
+	AccessUnset AccessLevel = iota
+	AccessRead
+	AccessWrite
+	AccessAdmin
+	AccessInternal
+)
+
+func (a AccessLevel) String() string {
+	switch a {
+	case AccessRead:
+		return "read"
+	case AccessWrite:
+		return "write"
+	case AccessAdmin:
+		return "admin"
+	case AccessInternal:
+		return "internal"
+	default:
+		return "unset"
+	}
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 //  Spec
 // ─────────────────────────────────────────────────────────────────────────
@@ -91,6 +118,9 @@ type Spec struct {
 	// for Lookup across the whole panel. Two commands declaring
 	// the same suffix is not an error — the set is idempotent.
 	Aspects []string
+
+	// Access declares the privilege tier enforced by the panel policy.
+	Access AccessLevel
 
 	// Policy is an optional command-level policy. When set, it
 	// runs before the panel's own policy: both must allow the
@@ -179,6 +209,7 @@ type CommandInfo struct {
 	Tag     string
 	Help    string
 	Kind    Kind
+	Access  AccessLevel
 	Aspects []string
 	Payload []FieldSpec
 }
@@ -193,6 +224,7 @@ type Command struct {
 	Tag     string
 	Help    string
 	Kind    Kind
+	Access  AccessLevel
 	Aspects []string
 	Payload []FieldSpec
 
@@ -215,6 +247,7 @@ func (c Command) Info() CommandInfo {
 		Tag:     c.Tag,
 		Help:    c.Help,
 		Kind:    c.Kind,
+		Access:  c.Access,
 		Aspects: append([]string(nil), c.Aspects...),
 		Payload: append([]FieldSpec(nil), c.Payload...),
 	}
@@ -302,6 +335,7 @@ func Register[P any](
 		Tag:     tag,
 		Help:    spec.Help,
 		Kind:    spec.Kind,
+		Access:  spec.Access,
 		Aspects: aspectsCopy,
 		Payload: payloadFields,
 		Policy:  spec.Policy,

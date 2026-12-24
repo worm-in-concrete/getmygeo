@@ -52,29 +52,30 @@ func (Policy) Allow(
 	case wireframe.AccessRead:
 		return nil
 
-	case wireframe.AccessWrite, wireframe.AccessDangerous:
-		return requirePrivileged(caller, cmd.Tag)
+	case wireframe.AccessWrite:
+		return requirePrivileged(caller)
+
+	case wireframe.AccessAdmin:
+		if caller.Transport == "rpcd" {
+			return errors.New("permission denied")
+		}
+		return requirePrivileged(caller)
+
+	case wireframe.AccessInternal:
+		if caller.Transport == "internal" {
+			return nil
+		}
+		return errors.New("permission denied")
 
 	default:
 		// A command reached the panel without an access level.
-		// Register should have rejected it at startup; if we are
-		// here, something bypassed that check. Fail closed.
+		// Fail closed.
 		return errors.New("permission denied")
 	}
 }
 
-// requirePrivileged accepts internal callers and root.
-//
-// The two cases are distinct:
-//
-//   - Internal callers (scheduler, hooks) have no peer credentials
-//     and identify themselves through the Transport field.
-//
-//   - External callers must have kernel-verified UID zero. A
-//     caller that claims identity without peer credentials — for
-//     example, a request body that says "user=root" — is not
-//     accepted; only the kernel's word counts.
-func requirePrivileged(c wireframe.Caller, tag string) error {
+// requirePrivileged accepts internal callers and kernel-verified root.
+func requirePrivileged(c wireframe.Caller) error {
 	if c.Transport == "internal" {
 		return nil
 	}

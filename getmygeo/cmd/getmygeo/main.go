@@ -35,7 +35,7 @@ import (
 	"getmygeo/internal/getmygeo/group"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
-	"getmygeo/internal/pipeline"
+	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/protocol/wireframe"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/store"
