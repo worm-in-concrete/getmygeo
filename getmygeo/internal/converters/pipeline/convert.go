@@ -268,34 +268,19 @@ func convertToPlain(
 
 	needsTransform := !alreadyProcessed && hasCanonicalTransforms(req.List)
 
-	// Keep legacy bare-domain WriteGeositePlain when decoding .dat without
-	// Phase 3 canonical transforms.
+	// Stream legacy bare-domain / CIDR extraction via a temporary .idx
+	// in sandbox.Tmp so large .dat files are never loaded whole into RAM.
 	if srcFmt == "dat" && !needsTransform {
 		extractTag := effectiveSelectTag(req.List)
-		data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
+		idxPath := filepath.Join(wsDir, "extract.idx")
+		count, err := extractDatTagToSandbox(req.Sandbox, srcPath, outPath, idxPath, req.List.Type, extractTag, false)
 		if err != nil {
-			return "", canonical.Stats{}, fmt.Errorf("convert: read source: %w", err)
+			return "", canonical.Stats{}, err
 		}
 		var rawStats canonical.Stats
 		if req.List.Type == "ip" {
-			sections, err := dat.DecodeGeoIPFile(data)
-			if err != nil {
-				return "", canonical.Stats{}, fmt.Errorf("convert: decode geoip: %w", err)
-			}
-			if err := dat.WriteGeoIPPlain(sections, outPath, extractTag, req.Sandbox); err != nil {
-				return "", canonical.Stats{}, err
-			}
-			count := len(sections[strings.ToUpper(extractTag)])
 			rawStats = canonical.Stats{Total: count, CIDRs: count}
 		} else {
-			sections, err := dat.DecodeGeositeFile(data)
-			if err != nil {
-				return "", canonical.Stats{}, fmt.Errorf("convert: decode geosite: %w", err)
-			}
-			if err := dat.WriteGeositePlain(sections, outPath, extractTag, req.Sandbox); err != nil {
-				return "", canonical.Stats{}, err
-			}
-			count := len(sections[strings.ToUpper(extractTag)])
 			rawStats = canonical.Stats{Total: count, Domains: count}
 		}
 		logging.L.InfoContext(ctx, "convert: plain written",

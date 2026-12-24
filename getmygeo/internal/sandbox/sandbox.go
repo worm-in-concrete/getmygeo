@@ -712,6 +712,38 @@ func (s *Sandbox) Open(cat Category, path string) (io.ReadCloser, error) {
 	return f, nil
 }
 
+// ReadSeekCloser is returned by OpenReadSeek for streaming readers
+// that need random-access skips (for example protobuf section
+// indexing) while staying confined to os.Root.
+type ReadSeekCloser interface {
+	io.Reader
+	io.Seeker
+	io.Closer
+}
+
+// OpenReadSeek opens path in the given category for streaming reads
+// with Seek support. The caller must close the returned handle.
+func (s *Sandbox) OpenReadSeek(cat Category, path string) (ReadSeekCloser, error) {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: open read-seek rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, err
+	}
+
+	f, err := root.Open(rel)
+	if err != nil {
+		logging.L.Debug("sandbox: open read-seek failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, fmt.Errorf("sandbox: open %s: %w", path, err)
+	}
+	return f, nil
+}
+
 // Stat returns file metadata for path in the given category.
 func (s *Sandbox) Stat(cat Category, path string) (os.FileInfo, error) {
 	root, rel, err := s.resolve(cat, path)
