@@ -2,7 +2,6 @@ package list
 
 import (
 	"context"
-	"fmt"
 	"sort"
 
 	"getmygeo/internal/converters/dat"
