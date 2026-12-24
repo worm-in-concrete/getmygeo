@@ -23,6 +23,8 @@
                     "meta.manifest",
                     "meta.schema",
                     "meta.help",
+                    "daemon.check",
+                    "daemon.stats",
                     "event.snapshot",
                     "event.wait",
                     "list.all",
@@ -41,11 +43,8 @@
             "ubus": {
                 "uci": [ "set", "add", "delete", "apply", "confirm", "revert" ],
                 "getmygeo": [
-                    "daemon.check",
                     "daemon.log",
                     "daemon.reload",
-                    "daemon.shutdown",
-                    "daemon.stats",
                     "list.inspect",
                     "list.update",
                     "list.update_all",

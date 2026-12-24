@@ -90,6 +90,14 @@ func (c *Config) ReplaceList(oldName string, newList *List) error {
 				}
 			}
 		}
+		for h := range c.Hooks {
+			ls := c.Hooks[h].Lists
+			for j := range ls {
+				if ls[j] == oldName {
+					ls[j] = newList.Name
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -113,6 +121,16 @@ func (c *Config) RemoveList(name string) error {
 			}
 		}
 		c.Groups[g].Members = out
+	}
+	for h := range c.Hooks {
+		ls := c.Hooks[h].Lists
+		out := ls[:0]
+		for _, m := range ls {
+			if m != name {
+				out = append(out, m)
+			}
+		}
+		c.Hooks[h].Lists = out
 	}
 	return nil
 }
@@ -201,6 +219,16 @@ func (c *Config) ReplaceGroup(oldName, newName string) error {
 		}
 	}
 	c.Groups[i].Name = newName
+	if newName != oldName {
+		for h := range c.Hooks {
+			gs := c.Hooks[h].Groups
+			for j := range gs {
+				if gs[j] == oldName {
+					gs[j] = newName
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -216,6 +244,16 @@ func (c *Config) RemoveGroup(name string) error {
 		return fmt.Errorf("group %q not found", name)
 	}
 	c.Groups = append(c.Groups[:i], c.Groups[i+1:]...)
+	for h := range c.Hooks {
+		gs := c.Hooks[h].Groups
+		out := gs[:0]
+		for _, m := range gs {
+			if m != name {
+				out = append(out, m)
+			}
+		}
+		c.Hooks[h].Groups = out
+	}
 	return nil
 }
 

@@ -503,6 +503,7 @@ func runDaemon() {
 	orchestrator.StartScheduler()
 
 	state := newAppState(configPath(), cfg)
+	state.SetOrch(orchestrator)
 
 	// The App is the single dependency container every handler
 	// module reads from. Fields are populated once, before any

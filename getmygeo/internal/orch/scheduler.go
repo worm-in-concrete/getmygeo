@@ -142,7 +142,7 @@ func (o *Orch) planInitial() {
 
 	for i := range cfg.Lists {
 		l := &cfg.Lists[i]
-		if !l.Enabled || l.Name == "" || l.URL == "" {
+		if !l.Enabled || l.Name == "" || (l.URL == "" && len(l.Sources) == 0) {
 			continue
 		}
 
@@ -185,7 +185,7 @@ func (o *Orch) fireDue(now time.Time) {
 		l := &cfg.Lists[i]
 		alive[l.Name] = true
 
-		if !l.Enabled || l.Name == "" || l.URL == "" {
+		if !l.Enabled || l.Name == "" || (l.URL == "" && len(l.Sources) == 0) {
 			delete(o.next, l.Name)
 			continue
 		}
@@ -307,7 +307,7 @@ func (o *Orch) replan() {
 
 	for i := range cfg.Lists {
 		l := &cfg.Lists[i]
-		if !l.Enabled || l.Name == "" || l.URL == "" {
+		if !l.Enabled || l.Name == "" || (l.URL == "" && len(l.Sources) == 0) {
 			delete(o.next, l.Name)
 			continue
 		}

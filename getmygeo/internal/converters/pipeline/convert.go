@@ -111,22 +111,15 @@ func convertViaCanonical(
 	outType string,
 	alreadyProcessed bool,
 ) (string, canonical.Stats, error) {
-	canonPath, canonStats, hasCanonStats, err := prepareCanonical(req, srcPath, srcFmt, wsDir, alreadyProcessed)
+	canonPath, canonStats, _, err := prepareCanonical(req, srcPath, srcFmt, wsDir, alreadyProcessed)
 	if err != nil {
 		return "", canonStats, err
 	}
 
 	outPath := filepath.Join(wsDir, convertedName)
-	encStats, err := encodeFromCanonical(req, canonPath, outPath, outType)
+	stats, err := encodeFromCanonical(req, canonPath, outPath, outType)
 	if err != nil {
-		return "", encStats, fmt.Errorf("convert: %s: %w", outType, err)
-	}
-
-	// Prefer the encoder's emitted record count when it filtered rule kinds
-	// (e.g. dnsmasq skipping CIDRs, nftables skipping domains).
-	stats := encStats
-	if hasCanonStats && stats.Total == 0 && canonStats.Total == 0 {
-		stats = canonStats
+		return "", stats, fmt.Errorf("convert: %s: %w", outType, err)
 	}
 
 	logging.L.InfoContext(ctx, "convert: encoded",

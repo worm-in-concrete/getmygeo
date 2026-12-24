@@ -212,27 +212,17 @@ func (h *Handlers) inspect(
 		return wireframe.NewErrorf("list %q not found", p.Name)
 	}
 
-	// Pick the reader by category. The two calls differ only in
-	// which sandbox root they use; the handler stays ignorant of
-	// the sandbox itself.
-	var (
-		data []byte
-		err  error
-	)
-	if outType == "srs" {
-		data, err = h.app.ReadConfigFile(target)
-	} else {
-		data, err = h.app.ReadOutputFile(target)
+	// Inspect currently decodes v2ray .dat files only. Check the format
+	// before reading so non-.dat files are never buffered into memory.
+	if outType != "" && outType != "dat" {
+		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
 	}
+
+	data, err := h.app.ReadOutputFile(target)
 	if err != nil {
 		logging.L.WarnContext(ctx, "list: inspect read failed",
 			"list", p.Name, "path", target, "err", err)
 		return wireframe.NewErrorf("read %s: %v", target, err)
-	}
-
-	// Inspect currently decodes v2ray .dat files only.
-	if outType != "" && outType != "dat" {
-		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
 	}
 
 	// Decode depends on the source type. Both decoders take bytes
