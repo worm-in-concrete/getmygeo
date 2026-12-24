@@ -42,8 +42,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"time"
 	"strings"
+	"time"
 
 	"getmygeo/internal/cli"
 	"getmygeo/internal/hash/fnv"

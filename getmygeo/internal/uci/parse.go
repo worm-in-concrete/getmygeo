@@ -28,29 +28,29 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 	// only while no list section exists, which is not the case.
 	var globalSpecs, listSpecs, groupSpecs []SectionSpec
 	for _, sec := range sections {
-	    switch sec.Kind {
-	    case SectionGlobal:
-	        globalSpecs = append(globalSpecs, sec)
-	    case SectionList:
-	        listSpecs = append(listSpecs, sec)
-	    case SectionGroup:
-	        groupSpecs = append(groupSpecs, sec)
-	    }
+		switch sec.Kind {
+		case SectionGlobal:
+			globalSpecs = append(globalSpecs, sec)
+		case SectionList:
+			listSpecs = append(listSpecs, sec)
+		case SectionGroup:
+			groupSpecs = append(groupSpecs, sec)
+		}
 	}
 	if len(globalSpecs) > 0 {
-	    if err := validateSchema(globalSpecs, cfg); err != nil {
-	        return err
-	    }
+		if err := validateSchema(globalSpecs, cfg); err != nil {
+			return err
+		}
 	}
 	if len(listSpecs) > 0 {
-	    if err := validateSchema(listSpecs, &List{}); err != nil {
-	        return err
-	    }
+		if err := validateSchema(listSpecs, &List{}); err != nil {
+			return err
+		}
 	}
 	if len(groupSpecs) > 0 {
-	    if err := validateSchema(groupSpecs, &Group{}); err != nil {
-	        return err
-	    }
+		if err := validateSchema(groupSpecs, &Group{}); err != nil {
+			return err
+		}
 	}
 
 	f, err := os.Open(path)
@@ -109,49 +109,49 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 			}
 			current = &spec
 
-		switch spec.Kind {
-		case SectionGlobal:
-		    currentValue = reflect.ValueOf(cfg).Elem()
+			switch spec.Kind {
+			case SectionGlobal:
+				currentValue = reflect.ValueOf(cfg).Elem()
 
-		case SectionList:
-		    idx := anonCounters[secType]
-		    anonCounters[secType]++
+			case SectionList:
+				idx := anonCounters[secType]
+				anonCounters[secType]++
 
-		    label := secName
-		    if label == "" {
-		        label = fmt.Sprintf("@%s[%d]", secType, idx)
-		    }
+				label := secName
+				if label == "" {
+					label = fmt.Sprintf("@%s[%d]", secType, idx)
+				}
 
-		    cfg.Lists = append(cfg.Lists, List{
-		        Section: label,
-		        Enabled: true,
-		        OutType: "dat",
-		        Type:    "ip",
-		    })
-		    currentValue = reflect.ValueOf(&cfg.Lists[len(cfg.Lists)-1]).Elem()
+				cfg.Lists = append(cfg.Lists, List{
+					Section: label,
+					Enabled: true,
+					OutType: "dat",
+					Type:    "ip",
+				})
+				currentValue = reflect.ValueOf(&cfg.Lists[len(cfg.Lists)-1]).Elem()
 
-		case SectionGroup:
-		    idx := anonCounters[secType]
-		    anonCounters[secType]++
+			case SectionGroup:
+				idx := anonCounters[secType]
+				anonCounters[secType]++
 
-		    label := secName
-		    if label == "" {
-		        label = fmt.Sprintf("@%s[%d]", secType, idx)
-		    }
+				label := secName
+				if label == "" {
+					label = fmt.Sprintf("@%s[%d]", secType, idx)
+				}
 
-		    // For a named section the label doubles as the group
-		    // name. For an anonymous one the group exists but is not
-		    // addressable from the UI — a valid edge case that
-		    // surfaces as "Ungrouped" in the client, because the
-		    // name mismatch filters it out.
-		    name := secName
+				// For a named section the label doubles as the group
+				// name. For an anonymous one the group exists but is not
+				// addressable from the UI — a valid edge case that
+				// surfaces as "Ungrouped" in the client, because the
+				// name mismatch filters it out.
+				name := secName
 
-		    cfg.Groups = append(cfg.Groups, Group{
-		        Section: label,
-		        Name:    name,
-		    })
-		    currentValue = reflect.ValueOf(&cfg.Groups[len(cfg.Groups)-1]).Elem()
-		}
+				cfg.Groups = append(cfg.Groups, Group{
+					Section: label,
+					Name:    name,
+				})
+				currentValue = reflect.ValueOf(&cfg.Groups[len(cfg.Groups)-1]).Elem()
+			}
 
 		case "option", "list":
 			if current == nil {
@@ -281,20 +281,20 @@ func applyField(target reflect.Value, f Field, value, directive string) error {
 //
 // Grammar (same as libuci's CLI-level parser):
 //
-//   'text'          — single-quoted, everything literal
-//                     except that a single quote cannot
-//                     appear inside; the encoder escapes
-//                     it as '\'' (close, escaped, reopen)
-//   "text"          — double-quoted, \" and \\ are escapes,
-//                     everything else literal
-//   \c              — outside quotes, escapes the next
-//                     character (c → c literally)
-//   # ...           — comment to end of line, only outside
-//                     quotes
-//   whitespace      — separator between tokens
+//	'text'          — single-quoted, everything literal
+//	                  except that a single quote cannot
+//	                  appear inside; the encoder escapes
+//	                  it as '\'' (close, escaped, reopen)
+//	"text"          — double-quoted, \" and \\ are escapes,
+//	                  everything else literal
+//	\c              — outside quotes, escapes the next
+//	                  character (c → c literally)
+//	# ...           — comment to end of line, only outside
+//	                  quotes
+//	whitespace      — separator between tokens
 //
-// The `\'` outside-quote escape is what makes '\'' round-trip:
-// the encoder writes `'\''` for a single quote inside a value,
+// The `\'` outside-quote escape is what makes '\” round-trip:
+// the encoder writes `'\”` for a single quote inside a value,
 // the parser reads it back as one `'`.
 func splitArgs(s string) []string {
 	var out []string

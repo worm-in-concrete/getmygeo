@@ -31,9 +31,6 @@ jobs:
           if [ -n "$unformatted" ]; then
             echo "Files need gofmt:"
             echo "$unformatted"
-            echo "===GOFMT_DIFF_START==="
-            gofmt -d .
-            echo "===GOFMT_DIFF_END==="
             exit 1
           fi
 

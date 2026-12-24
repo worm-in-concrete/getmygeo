@@ -59,12 +59,12 @@ type HelpPayload struct{}
 // wants to know how to fill a payload for one of those tags calls
 // meta.schema.
 type SchemaPayload struct {
-    // Tag is the full command tag: "list.update", "meta.version",
-    // "event.wait". It must match a registered command exactly —
-    // aspect fallback is not applied here. Asking for the schema
-    // of "list.discord.help" when only "list.help" exists would be
-    // a client mistake, not a request to resolve.
-    Tag string `json:"tag" cli:"--tag,required" help:"Command tag"`
+	// Tag is the full command tag: "list.update", "meta.version",
+	// "event.wait". It must match a registered command exactly —
+	// aspect fallback is not applied here. Asking for the schema
+	// of "list.discord.help" when only "list.help" exists would be
+	// a client mistake, not a request to resolve.
+	Tag string `json:"tag" cli:"--tag,required" help:"Command tag"`
 }
 
 // SchemaResponse describes the payload of one command.
@@ -73,17 +73,17 @@ type SchemaPayload struct {
 // asked about, Payload is always the (possibly empty) list of its
 // fields. A caller that got ok:true can rely on both being present.
 type SchemaResponse struct {
-    // Tag is the command tag the schema describes. It echoes the
-    // request so that a client which dispatched several schema
-    // requests can match responses back without relying on
-    // ordering.
-    Tag string `json:"tag"`
+	// Tag is the command tag the schema describes. It echoes the
+	// request so that a client which dispatched several schema
+	// requests can match responses back without relying on
+	// ordering.
+	Tag string `json:"tag"`
 
-    // Payload is the command's payload fields, in declaration
-    // order. An empty slice means the command takes no arguments —
-    // this is not an error, and it is distinct from an unknown
-    // tag, which produces ok:false instead.
-    Payload []SchemaField `json:"payload"`
+	// Payload is the command's payload fields, in declaration
+	// order. An empty slice means the command takes no arguments —
+	// this is not an error, and it is distinct from an unknown
+	// tag, which produces ok:false instead.
+	Payload []SchemaField `json:"payload"`
 }
 
 // SchemaField is one field of a command's payload, as seen by a
@@ -95,31 +95,31 @@ type SchemaResponse struct {
 // describe how a human types the argument, not what the argument
 // is. A wire-level client needs the latter.
 type SchemaField struct {
-    // Name is the Go field name. Present for debugging and for
-    // matching errors back to the source; a wire client that does
-    // not care about internals can ignore it.
-    Name string `json:"name"`
+	// Name is the Go field name. Present for debugging and for
+	// matching errors back to the source; a wire client that does
+	// not care about internals can ignore it.
+	Name string `json:"name"`
 
-    // JSON is the key used on the wire. This is what a client must
-    // put into the payload object.
-    JSON string `json:"json"`
+	// JSON is the key used on the wire. This is what a client must
+	// put into the payload object.
+	JSON string `json:"json"`
 
-    // Type is a coarse label: "string", "int", "bool", "uint",
-    // "float", "string_list", "slice", "map", "object". It is not
-    // a full Go type — it is a hint for picking a parser or a form
-    // widget. A custom type whose underlying kind is string
-    // reports "string".
-    Type string `json:"type"`
+	// Type is a coarse label: "string", "int", "bool", "uint",
+	// "float", "string_list", "slice", "map", "object". It is not
+	// a full Go type — it is a hint for picking a parser or a form
+	// widget. A custom type whose underlying kind is string
+	// reports "string".
+	Type string `json:"type"`
 
-    // Required marks fields that must be present in the payload.
-    // This is the same requirement the server enforces with its
-    // validators; a client can use it to refuse obviously
-    // incomplete requests before sending them.
-    Required bool `json:"required"`
+	// Required marks fields that must be present in the payload.
+	// This is the same requirement the server enforces with its
+	// validators; a client can use it to refuse obviously
+	// incomplete requests before sending them.
+	Required bool `json:"required"`
 
-    // Help is the one-line description from the `help` struct tag.
-    // Empty when the author did not provide one.
-    Help string `json:"help,omitempty"`
+	// Help is the one-line description from the `help` struct tag.
+	// Empty when the author did not provide one.
+	Help string `json:"help,omitempty"`
 }
 
 // ─── meta.manifest ───────────────────────────────────────────────────────
@@ -147,13 +147,13 @@ type ManifestPayload struct{}
 // mode; merging them would force every caller to parse a shape
 // built for someone else.
 type ManifestResponse struct {
-    // Commands is every registered command, sorted by tag.
-    //
-    // Aspect commands (Kind == "aspect") are included: they are
-    // callable and have payloads, and a client that wants to hide
-    // them can filter on Kind. Hiding them here would make the
-    // manifest a lie about what the panel exposes.
-    Commands []ManifestCommand `json:"commands"`
+	// Commands is every registered command, sorted by tag.
+	//
+	// Aspect commands (Kind == "aspect") are included: they are
+	// callable and have payloads, and a client that wants to hide
+	// them can filter on Kind. Hiding them here would make the
+	// manifest a lie about what the panel exposes.
+	Commands []ManifestCommand `json:"commands"`
 }
 
 // ManifestCommand is one command's full description.
@@ -163,23 +163,23 @@ type ManifestResponse struct {
 // fields reads Payload and ignores the rest; a consumer that
 // generates documentation reads everything.
 type ManifestCommand struct {
-    // Tag is the full command tag: "list.update", "meta.version".
-    Tag string `json:"tag"`
+	// Tag is the full command tag: "list.update", "meta.version".
+	Tag string `json:"tag"`
 
-    // Help is the one-line description. Empty when the author
-    // did not provide one.
-    Help string `json:"help,omitempty"`
+	// Help is the one-line description. Empty when the author
+	// did not provide one.
+	Help string `json:"help,omitempty"`
 
-    // Kind is "action" or "aspect". Matches the strings used by
-    // meta.methods and help responses, so a client that already
-    // parses those does not need a second mapping.
-    Kind string `json:"kind"`
+	// Kind is "action" or "aspect". Matches the strings used by
+	// meta.methods and help responses, so a client that already
+	// parses those does not need a second mapping.
+	Kind string `json:"kind"`
 
-    // Aspects lists the suffix names this command declares. Only
-    // meaningful for Kind == "aspect"; empty otherwise.
-    Aspects []string `json:"aspects,omitempty"`
+	// Aspects lists the suffix names this command declares. Only
+	// meaningful for Kind == "aspect"; empty otherwise.
+	Aspects []string `json:"aspects,omitempty"`
 
-    // Payload is the command's payload fields, in declaration
-    // order. An empty slice means the command takes no arguments.
-    Payload []SchemaField `json:"payload"`
+	// Payload is the command's payload fields, in declaration
+	// order. An empty slice means the command takes no arguments.
+	Payload []SchemaField `json:"payload"`
 }

@@ -12,16 +12,16 @@
 package fnv
 
 const (
-    offset64 uint64 = 14695981039346656037
-    prime64  uint64 = 1099511628211
+	offset64 uint64 = 14695981039346656037
+	prime64  uint64 = 1099511628211
 )
 
 // Sum64 возвращает FNV-1a 64-bit от строки.
 func Sum64(s string) uint64 {
-    h := offset64
-    for i := 0; i < len(s); i++ {
-        h ^= uint64(s[i])
-        h *= prime64
-    }
-    return h
+	h := offset64
+	for i := 0; i < len(s); i++ {
+		h ^= uint64(s[i])
+		h *= prime64
+	}
+	return h
 }
