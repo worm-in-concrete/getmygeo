@@ -14,6 +14,9 @@
 //	           Usually /etc/sing-box. Used by commands that edit
 //	           live configs, not by the update pipeline.
 //
+//	State    — persistent daemon metadata (state.json). Usually
+//	           /var/lib/getmygeo. Never stores cached list bodies.
+//
 // The category is passed explicitly on every operation. This makes
 // accidental cross-category writes impossible to miss: a deploy
 // step that tries to write into /tmp is rejected, not silently
@@ -64,6 +67,9 @@ const (
 	// Configs holds directories containing VPN core configuration
 	// files, for commands that edit live configs.
 	Configs
+
+	// State holds persistent daemon metadata such as state.json.
+	State
 )
 
 func (c Category) String() string {
@@ -74,6 +80,8 @@ func (c Category) String() string {
 		return "output"
 	case Configs:
 		return "configs"
+	case State:
+		return "state"
 	default:
 		return fmt.Sprintf("category(%d)", int(c))
 	}
@@ -81,7 +89,7 @@ func (c Category) String() string {
 
 // numCategories is the number of Category values. Used to size the
 // per-category arrays in Sandbox.
-const numCategories = 3
+const numCategories = 4
 
 // Roots holds the configured directories for each category.
 //
@@ -93,6 +101,7 @@ type Roots struct {
 	Tmp     []string
 	Output  []string
 	Configs []string
+	State   []string
 }
 
 // pathsFor returns the slice of paths for a category.
@@ -104,6 +113,8 @@ func (r Roots) pathsFor(cat Category) []string {
 		return r.Output
 	case Configs:
 		return r.Configs
+	case State:
+		return r.State
 	default:
 		return nil
 	}
@@ -146,6 +157,7 @@ func New(r Roots) (*Sandbox, error) {
 		{Tmp, r.Tmp},
 		{Output, r.Output},
 		{Configs, r.Configs},
+		{State, r.State},
 	}
 
 	// Detect roots that appear in more than one category. This is
@@ -212,7 +224,8 @@ func New(r Roots) (*Sandbox, error) {
 	logging.L.Info("sandbox: initialized",
 		"tmp", len(sb.roots[Tmp]),
 		"output", len(sb.roots[Output]),
-		"configs", len(sb.roots[Configs]))
+		"configs", len(sb.roots[Configs]),
+		"state", len(sb.roots[State]))
 	return sb, nil
 }
 
@@ -485,6 +498,79 @@ func (s *Sandbox) WriteStream(cat Category, path string, src io.Reader) error {
 		"category", cat.String(),
 		"path", path)
 	return nil
+}
+
+// WriteStreamAtomic streams src to a temporary sibling file and
+// atomically renames it into place so readers never observe a
+// partial file and large payloads never need to be buffered in RAM.
+func (s *Sandbox) WriteStreamAtomic(cat Category, path string, src io.Reader) (int64, error) {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: atomic stream write rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return 0, err
+	}
+
+	if dir := filepath.Dir(rel); dir != "." {
+		if err := root.MkdirAll(filepath.ToSlash(dir), 0755); err != nil {
+			logging.L.Error("sandbox: mkdir failed",
+				"category", cat.String(),
+				"path", path,
+				"dir", dir,
+				"err", err)
+			return 0, fmt.Errorf("sandbox: mkdir %s: %w", dir, err)
+		}
+	}
+
+	tmpRel := rel + ".tmp"
+	f, err := root.Create(tmpRel)
+	if err != nil {
+		logging.L.Error("sandbox: create temp failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return 0, fmt.Errorf("sandbox: create temp %s: %w", tmpRel, err)
+	}
+
+	n, err := io.Copy(f, src)
+	if err != nil {
+		f.Close()
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: stream temp copy failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return 0, fmt.Errorf("sandbox: write stream temp %s: %w", tmpRel, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: close temp failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return 0, fmt.Errorf("sandbox: close temp %s: %w", tmpRel, err)
+	}
+
+	if err := root.Rename(tmpRel, rel); err != nil {
+		_ = root.Remove(tmpRel)
+		logging.L.Error("sandbox: rename failed",
+			"category", cat.String(),
+			"path", path,
+			"tmp", tmpRel,
+			"err", err)
+		return 0, fmt.Errorf("sandbox: rename %s -> %s: %w", tmpRel, rel, err)
+	}
+
+	logging.L.Debug("sandbox: atomic stream wrote",
+		"category", cat.String(),
+		"path", path,
+		"size", n)
+	return n, nil
 }
 
 // MkdirAll creates a directory and any missing parents inside the

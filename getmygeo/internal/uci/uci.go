@@ -11,18 +11,29 @@ import (
 
 // List is one `config database` section.
 type List struct {
-	Section  string // label for logs: "cfg0391da" or "@database[0]"
-	Name     string
-	Enabled  bool
-	URL      string
-	OutType  string // plain | dat | srs
-	Path     string // custom target, empty means default
-	Type     string // ip | domain
-	Tag      string
-	Interval int    // minutes; 0 means use the global interval
-	Timezone string // IANA name; empty means inherit from Config
-	At       string // "HH:MM" in the list's timezone; if set, overrides Interval
+	Section   string // label for logs: "cfg0391da" or "@database[0]"
+	Name      string
+	Enabled   bool
+	URL       string
+	OutType   string // plain | dat | srs
+	Path      string // custom target, empty means default
+	Type      string // ip | domain
+	Tag       string
+	Interval  int      // minutes; 0 means use the global interval
+	Timezone  string   // IANA name; empty means inherit from Config
+	At        string   // "HH:MM" in the list's timezone; if set, overrides Interval
+	Proxy     string   // optional per-list HTTP/SOCKS5 proxy URL override
+	UserAgent string   // optional per-list User-Agent override
+	Headers   []string // optional custom HTTP headers ("Name: Value")
 }
+
+// Default fetch and state settings.
+const (
+	DefaultStateDir      = "/var/lib/getmygeo"
+	DefaultTimeoutSec    = 300
+	DefaultRetries       = 2
+	DefaultMaxDownloadMB = 256
+)
 
 // Config is everything the daemon needs from UCI.
 type Config struct {
@@ -32,9 +43,16 @@ type Config struct {
 	UpdateInterval int
 	Timezone       string
 
+	Proxy         string // optional global HTTP/SOCKS5 proxy URL
+	UserAgent     string // optional global User-Agent header
+	TimeoutSec    int    // HTTP request timeout in seconds; 0 means DefaultTimeoutSec
+	Retries       int    // transient fetch retries (0 disables retries when explicitly set)
+	MaxDownloadMB int    // max downloaded source size in MiB; 0 means DefaultMaxDownloadMB
+
 	TmpDirs    []string
 	OutputDirs []string
 	ConfigDirs []string
+	StateDirs  []string
 
 	Lists  []List
 	Groups []Group
@@ -56,6 +74,7 @@ func (c *Config) AllowedRoots() []string {
 	roots = append(roots, c.TmpDirs...)
 	roots = append(roots, c.OutputDirs...)
 	roots = append(roots, c.ConfigDirs...)
+	roots = append(roots, c.StateDirs...)
 	return roots
 }
 
@@ -72,7 +91,9 @@ func (c *Config) AllowedRoots() []string {
 func Load(path string) (*Config, error) {
 	logging.L.Debug("uci: loading config", "path", path)
 
-	cfg := &Config{}
+	cfg := &Config{
+		Retries: DefaultRetries,
+	}
 	if err := parseFile(path, defaultSections(), cfg); err != nil {
 		logging.L.Error("uci: read failed", "path", path, "err", err)
 		return nil, err
@@ -98,6 +119,15 @@ func applyDefaults(cfg *Config) {
 	if cfg.UpdateInterval <= 0 {
 		cfg.UpdateInterval = 1440 // 24 hours
 	}
+	if cfg.TimeoutSec <= 0 {
+		cfg.TimeoutSec = DefaultTimeoutSec
+	}
+	if cfg.MaxDownloadMB <= 0 {
+		cfg.MaxDownloadMB = DefaultMaxDownloadMB
+	}
+	if cfg.Retries < 0 {
+		cfg.Retries = 0
+	}
 	if len(cfg.TmpDirs) == 0 {
 		cfg.TmpDirs = []string{"/tmp/getmygeo"}
 	}
@@ -106,6 +136,9 @@ func applyDefaults(cfg *Config) {
 	}
 	if len(cfg.ConfigDirs) == 0 {
 		cfg.ConfigDirs = []string{"/etc/sing-box"}
+	}
+	if len(cfg.StateDirs) == 0 {
+		cfg.StateDirs = []string{DefaultStateDir}
 	}
 
 	if cfg.Timezone == "" {

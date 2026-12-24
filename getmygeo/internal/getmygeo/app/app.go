@@ -400,6 +400,14 @@ type ListInfo struct {
 	// Handlers that need to pick a sandbox category for the target
 	// use this to decide between Output and Configs.
 	OutType string `json:"output_type,omitempty"`
+
+	// Metadata from state.json (populated when available).
+	ETag        string `json:"etag,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+	LastChecked int64  `json:"last_checked,omitempty"`
+	LastUpdated int64  `json:"last_updated,omitempty"`
+	LastError   string `json:"last_error,omitempty"`
+	RecordCount int    `json:"record_count,omitempty"`
 }
 
 // GroupInfo describes one configured group and its members.

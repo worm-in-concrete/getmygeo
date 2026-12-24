@@ -2,6 +2,7 @@ package uci
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -314,7 +315,97 @@ func ValidateList(l *List) error {
 			return fmt.Errorf("invalid timezone %q", l.Timezone)
 		}
 	}
+	if err := ValidateProxy(l.Proxy); err != nil {
+		return err
+	}
+	if err := ValidateUserAgent(l.UserAgent); err != nil {
+		return err
+	}
+	if err := ValidateHeaders(l.Headers); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ValidateProxy checks an optional HTTP/HTTPS/SOCKS5 proxy URL.
+func ValidateProxy(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		return fmt.Errorf("invalid proxy URL: contains newline")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid proxy URL %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("invalid proxy URL %q: missing host", raw)
+	}
+	return nil
+}
+
+// ValidateUserAgent rejects control characters that could inject headers.
+func ValidateUserAgent(ua string) error {
+	if strings.ContainsAny(ua, "\r\n") {
+		return fmt.Errorf("invalid user_agent: contains newline")
+	}
+	return nil
+}
+
+// ParseHeaderLine parses a "Name: Value" HTTP header line and rejects
+// CRLF injection, invalid header token characters, and unsafe hop-by-hop
+// or framing overrides.
+func ParseHeaderLine(line string) (name, value string, err error) {
+	if strings.ContainsAny(line, "\r\n") {
+		return "", "", fmt.Errorf("invalid header: contains newline")
+	}
+	k, v, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", "", fmt.Errorf("invalid header %q: expected Name: Value", line)
+	}
+	name = strings.TrimSpace(k)
+	value = strings.TrimSpace(v)
+	if name == "" {
+		return "", "", fmt.Errorf("invalid header %q: empty name", line)
+	}
+	for i := 0; i < len(name); i++ {
+		if !isHTTPTokenChar(name[i]) {
+			return "", "", fmt.Errorf("invalid header name %q", name)
+		}
+	}
+	switch strings.ToLower(name) {
+	case "host", "content-length", "transfer-encoding", "connection":
+		return "", "", fmt.Errorf("header %q cannot be overridden", name)
+	}
+	return name, value, nil
+}
+
+// ValidateHeaders validates all configured custom HTTP header lines.
+func ValidateHeaders(headers []string) error {
+	for _, line := range headers {
+		if _, _, err := ParseHeaderLine(line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// isHTTPTokenChar matches RFC 9110 tchar bytes.
+func isHTTPTokenChar(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^', '_', '`', '|', '~':
+		return true
+	}
+	return false
 }
 
 func contains(list []string, v string) bool {

@@ -25,13 +25,14 @@ import (
 type Kind int
 
 const (
-	KindBool       Kind = iota // "1"/"true"/"on"/"yes" → true
-	KindString                 // stored verbatim
-	KindInt                    // positive integer, optional Min/Max bounds
-	KindStringList             // comma-separated on option, append on list
-	KindTimezone               // IANA name, validated via time.LoadLocation
-	KindTimeOfDay              // "HH:MM"
-	KindEnum                   // must be one of Enum
+	KindBool          Kind = iota // "1"/"true"/"on"/"yes" → true
+	KindString                    // stored verbatim
+	KindInt                       // positive integer, optional Min/Max bounds
+	KindStringList                // comma-separated on option, append on list
+	KindTimezone                  // IANA name, validated via time.LoadLocation
+	KindTimeOfDay                 // "HH:MM"
+	KindEnum                      // must be one of Enum
+	KindRawStringList             // appended verbatim on list, single element on option (no comma split)
 )
 
 // Field binds one option key to one Go struct field.
@@ -98,6 +99,11 @@ func defaultSections() []SectionSpec {
 				{Key: "update_on_boot", Kind: KindBool, Path: "UpdateOnBoot"},
 				{Key: "update_interval", Kind: KindInt, Path: "UpdateInterval", Min: 1},
 				{Key: "timezone", Kind: KindTimezone, Path: "Timezone"},
+				{Key: "proxy", Kind: KindString, Path: "Proxy"},
+				{Key: "user_agent", Kind: KindString, Path: "UserAgent"},
+				{Key: "timeout", Kind: KindInt, Path: "TimeoutSec", Min: 1},
+				{Key: "retries", Kind: KindInt, Path: "Retries", Min: 0, Max: 10},
+				{Key: "max_download_mb", Kind: KindInt, Path: "MaxDownloadMB", Min: 1},
 			},
 		},
 		{
@@ -107,6 +113,7 @@ func defaultSections() []SectionSpec {
 				{Key: "path_tmp_dir", Kind: KindStringList, Path: "TmpDirs"},
 				{Key: "path_output_dir", Kind: KindStringList, Path: "OutputDirs"},
 				{Key: "path_configs_dir", Kind: KindStringList, Path: "ConfigDirs"},
+				{Key: "path_state_dir", Kind: KindStringList, Path: "StateDirs"},
 			},
 		},
 		{
@@ -123,6 +130,9 @@ func defaultSections() []SectionSpec {
 				{Key: "interval", Kind: KindInt, Path: "Interval", Min: 1},
 				{Key: "timezone", Kind: KindTimezone, Path: "Timezone"},
 				{Key: "at", Kind: KindTimeOfDay, Path: "At"},
+				{Key: "proxy", Kind: KindString, Path: "Proxy"},
+				{Key: "user_agent", Kind: KindString, Path: "UserAgent"},
+				{Key: "header", Kind: KindRawStringList, Path: "Headers"},
 			},
 		},
 		{

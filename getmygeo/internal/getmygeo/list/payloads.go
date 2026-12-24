@@ -111,7 +111,8 @@ type InspectResponse struct {
 // sends. Both spellings write the same JSON field, so a line that
 // provides both has the last one win.
 type UpdatePayload struct {
-	Name string `json:"name" cli:"--name,positional,required" help:"List name"`
+	Name  string `json:"name" cli:"--name,positional,required" help:"List name"`
+	Force bool   `json:"force,omitempty" cli:"--force" help:"Bypass HTTP cache and conditional checks (never bypasses sandbox)"`
 }
 
 // UpdateResponse reports whether the request was queued.
@@ -126,8 +127,10 @@ type UpdateResponse struct {
 
 // ─── list.update_all ─────────────────────────────────────────────────────
 
-// UpdateAllPayload is empty.
-type UpdateAllPayload struct{}
+// UpdateAllPayload holds optional flags for bulk updates.
+type UpdateAllPayload struct {
+	Force bool `json:"force,omitempty" cli:"--force" help:"Bypass HTTP cache and conditional checks (never bypasses sandbox)"`
+}
 
 // UpdateAllResponse reports how many updates were queued and how
 // many were skipped because they were already running.

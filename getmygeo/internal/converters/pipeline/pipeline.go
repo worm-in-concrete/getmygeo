@@ -30,6 +30,7 @@ import (
 
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
+	"getmygeo/internal/state"
 	"getmygeo/internal/uci"
 )
 
@@ -61,14 +62,16 @@ type ProgressFunc func(Phase)
 
 // Request carries everything one pipeline run needs.
 //
-// List and Config are read-only; the pipeline never mutates them.
-// Sandbox and Scratch are shared across concurrent runs and are
-// safe for concurrent use. Progress is optional.
+// List, Config, and Meta are read-only; the pipeline never mutates them.
+// Sandbox and Scratch are shared across concurrent runs and are safe
+// for concurrent use. Progress is optional.
 type Request struct {
 	List     *uci.List
 	Config   *uci.Config
 	Sandbox  *sandbox.Sandbox
 	Scratch  Scratch
+	Force    bool
+	Meta     *state.Entry
 	Progress ProgressFunc
 }
 
@@ -87,6 +90,19 @@ type Result struct {
 
 	// Duration is the wall time of the whole run.
 	Duration time.Duration
+
+	// Skipped is true when the run completed without replacing the
+	// deployed target (for example on HTTP 304 Not Modified).
+	Skipped bool
+
+	// NotModified is true when the origin confirmed the remote source
+	// has not changed since the last fetch.
+	NotModified bool
+
+	// Metadata captured from the HTTP response and streaming download.
+	ETag         string
+	LastModified string
+	SHA256       string
 }
 
 // Process runs the full update pipeline for one list.
@@ -135,21 +151,40 @@ func Process(ctx context.Context, req Request) (Result, error) {
 
 	progress(ctx, req.Progress, PhaseDownload, StateRunning, "")
 
-	srcPath, srcFmt, err := fetch(ctx, req, wsDir)
+	fr, err := fetch(ctx, req, wsDir)
 	if err != nil {
 		progress(ctx, req.Progress, PhaseDownload, StateError, err.Error())
 		return Result{Duration: time.Since(start)}, err
 	}
-	progress(ctx, req.Progress, PhaseDownload, StateSuccess, srcFmt)
+	if fr.notModified {
+		progress(ctx, req.Progress, PhaseDownload, StateSuccess, "not modified")
+		res := Result{
+			TargetPath:   req.List.TargetPath(req.Config),
+			Duration:     time.Since(start),
+			Skipped:      true,
+			NotModified:  true,
+			ETag:         fr.etag,
+			LastModified: fr.lastModified,
+		}
+		logging.L.InfoContext(ctx, "pipeline: skipped (not modified)",
+			"list", name,
+			"duration", res.Duration,
+		)
+		return res, nil
+	}
+	progress(ctx, req.Progress, PhaseDownload, StateSuccess, fr.format)
 
-	progress(ctx, req.Progress, PhaseConvert, StateRunning, srcFmt+"->"+req.List.OutType)
+	progress(ctx, req.Progress, PhaseConvert, StateRunning, fr.format+"->"+req.List.OutType)
 
-	outPath, err := convert(ctx, req, srcPath, srcFmt, wsDir)
+	outPath, err := convert(ctx, req, fr.path, fr.format, wsDir)
 	if err != nil {
 		progress(ctx, req.Progress, PhaseConvert, StateError, err.Error())
 		return Result{
-			SourceFormat: srcFmt,
+			SourceFormat: fr.format,
 			Duration:     time.Since(start),
+			ETag:         fr.etag,
+			LastModified: fr.lastModified,
+			SHA256:       fr.sha256,
 		}, err
 	}
 	progress(ctx, req.Progress, PhaseConvert, StateSuccess, "")
@@ -161,8 +196,11 @@ func Process(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		progress(ctx, req.Progress, PhaseDeploy, StateError, err.Error())
 		return Result{
-			SourceFormat: srcFmt,
+			SourceFormat: fr.format,
 			Duration:     time.Since(start),
+			ETag:         fr.etag,
+			LastModified: fr.lastModified,
+			SHA256:       fr.sha256,
 		}, err
 	}
 	progress(ctx, req.Progress, PhaseDeploy, StateSuccess, "updated")
@@ -170,15 +208,19 @@ func Process(ctx context.Context, req Request) (Result, error) {
 	res := Result{
 		TargetPath:   finalPath,
 		Size:         size,
-		SourceFormat: srcFmt,
+		SourceFormat: fr.format,
 		Duration:     time.Since(start),
+		ETag:         fr.etag,
+		LastModified: fr.lastModified,
+		SHA256:       fr.sha256,
 	}
 
 	logging.L.InfoContext(ctx, "pipeline: complete",
 		"list", name,
 		"target", finalPath,
 		"size", size,
-		"src_format", srcFmt,
+		"src_format", fr.format,
+		"sha256", fr.sha256,
 		"duration", res.Duration,
 	)
 	return res, nil
