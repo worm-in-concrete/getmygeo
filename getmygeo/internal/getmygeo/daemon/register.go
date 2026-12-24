@@ -24,7 +24,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.reload",
 			wireframe.Spec{
-				Help: "Re-read the configuration and reschedule automatic updates",
+				Access: wireframe.AccessWrite,
+				Help:   "Re-read the configuration and reschedule automatic updates",
 			},
 			nil,
 			h.reload,
@@ -34,7 +35,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.shutdown",
 			wireframe.Spec{
-				Help: "Gracefully stop the daemon",
+				Access: wireframe.AccessWrite,
+				Help:   "Gracefully stop the daemon",
 			},
 			nil,
 			h.shutdown,
@@ -44,7 +46,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.stats",
 			wireframe.Spec{
-				Help: "Report daemon runtime statistics",
+				Access: wireframe.AccessRead,
+				Help:   "Report daemon runtime statistics",
 			},
 			nil,
 			h.stats,
@@ -54,7 +57,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.check",
 			wireframe.Spec{
-				Help: "Run diagnostics on configuration and environment",
+				Access: wireframe.AccessRead,
+				Help:   "Run diagnostics on configuration and environment",
 			},
 			nil,
 			h.check,
@@ -64,7 +68,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"daemon.log",
 			wireframe.Spec{
-				Help: "Emit diagnostic log records for verifying the log chain",
+				Access: wireframe.AccessWrite,
+				Help:   "Emit diagnostic log records for verifying the log chain",
 			},
 			nil,
 			h.log,

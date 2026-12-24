@@ -28,12 +28,13 @@ import (
 
 	"getmygeo/internal/audit"
 	"getmygeo/internal/cli"
+	"getmygeo/internal/getmygeo/access"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/getmygeo/daemon"
 	"getmygeo/internal/getmygeo/event"
+	"getmygeo/internal/getmygeo/group"
 	"getmygeo/internal/getmygeo/list"
 	"getmygeo/internal/getmygeo/meta"
-	"getmygeo/internal/getmygeo/group"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
 	"getmygeo/internal/converters/pipeline"
@@ -414,12 +415,8 @@ func runDaemon() {
 		StartedAt: time.Now(),
 	}
 
-	// The panel carries the global policy. Each module may add a
-	// command-level policy on top; both are consulted. For now,
-	// the global policy allows everything — access control is
-	// delegated to whatever the transport enforces (rpcd ACLs,
-	// socket uid) and to per-command policies as they appear.
-	pnl := wireframe.NewPanel(wireframe.AllowAllPolicy{})
+	// Enforce declared per-command Access levels via access.Policy.
+	pnl := wireframe.NewPanel(access.New())
 
 	// Install modules. Order does not matter for correctness:
 	// each Register is idempotent through a.Module, and module
@@ -523,6 +520,8 @@ func reloadAll(path string, state *appState, o *orch.Orch) error {
 	// SetEnvironment would leave the panel on the old config.
 	state.Store(cfg)
 	o.SetEnvironment(env)
+	logging.SetDebug(*flagDebug || cfg.Debug)
+	logging.SetFormat(pickFormat(cfg))
 
 	return nil
 }

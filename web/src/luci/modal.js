@@ -181,6 +181,7 @@ function open(opts) {
 
     btnCancel.addEventListener('click', function () {
         ui.hideModal();
+        if (typeof opts.onCancel === 'function') opts.onCancel();
     });
 
     btnSave.addEventListener('click', function () {

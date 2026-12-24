@@ -2,6 +2,7 @@ package list
 
 import (
 	"context"
+	"fmt"
 	"sort"
 
 	"getmygeo/internal/converters/dat"
@@ -225,6 +226,11 @@ func (h *Handlers) inspect(
 		logging.L.WarnContext(ctx, "list: inspect read failed",
 			"list", p.Name, "path", target, "err", err)
 		return wireframe.NewErrorf("read %s: %v", target, err)
+	}
+
+	// Inspect currently decodes v2ray .dat files only.
+	if outType != "" && outType != "dat" {
+		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
 	}
 
 	// Decode depends on the source type. Both decoders take bytes
@@ -491,6 +497,8 @@ func (h *Handlers) buildListInfo(cfg *uci.Config, name string) app.ListInfo {
 		Path:     l.Path,
 		Tag:      l.Tag,
 		Interval: l.Interval,
+		Timezone: l.Timezone,
+		At:       l.At,
 		Target:   l.TargetPath(cfg),
 		OutType:  l.OutType,
 	}

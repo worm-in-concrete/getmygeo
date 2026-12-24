@@ -6,6 +6,7 @@ import (
     "os"
     "runtime/debug"
     "sync"
+    "sync/atomic"
     "time"
 )
 
@@ -25,6 +26,10 @@ var (
     // is visible everywhere immediately, because the field holds a
     // reference rather than a snapshot.
     level = new(slog.LevelVar)
+
+    // activeFormat selects FormatText or FormatJSON dynamically
+    // without replacing the global L pointer.
+    activeFormat atomic.Int32
 )
 
 // newDefaultLogger returns a safe default: stderr, Info level, no
@@ -128,12 +133,12 @@ func Init(opts Options) {
         panic("logging: Init: nil Sink")
     }
 
-    var h slog.Handler
-    switch opts.Format {
-    case FormatJSON:
-        h = slog.NewJSONHandler(opts.Sink, &slog.HandlerOptions{Level: level})
-    default:
-        h = slog.NewTextHandler(opts.Sink, &slog.HandlerOptions{Level: level})
+    textH := slog.NewTextHandler(opts.Sink, &slog.HandlerOptions{Level: level})
+    jsonH := slog.NewJSONHandler(opts.Sink, &slog.HandlerOptions{Level: level})
+    var h slog.Handler = &dualFormatHandler{
+        text:   textH,
+        json:   jsonH,
+        format: &activeFormat,
     }
 
     h = &ctxAttrsHandler{inner: h}
@@ -144,9 +149,16 @@ func Init(opts Options) {
 
     h = &debugHandler{inner: h, level: level}
 
+    SetFormat(opts.Format)
     L = slog.New(h)
 
     SetDebug(opts.Debug)
+}
+
+// SetFormat switches the output format between FormatText and
+// FormatJSON. Thread-safe; may be called from any goroutine.
+func SetFormat(f Format) {
+    activeFormat.Store(int32(f))
 }
 
 // SetDebug enables or disables the Debug level globally.
@@ -162,6 +174,49 @@ func SetDebug(on bool) {
 // SetLevel installs an arbitrary level.
 func SetLevel(l slog.Level) {
     level.Set(l)
+}
+
+type dualFormatHandler struct {
+    text   slog.Handler
+    json   slog.Handler
+    format *atomic.Int32
+}
+
+func (h *dualFormatHandler) active() slog.Handler {
+    if Format(h.format.Load()) == FormatJSON {
+        return h.json
+    }
+    return h.text
+}
+
+func (h *dualFormatHandler) Enabled(ctx context.Context, l slog.Level) bool {
+    return h.active().Enabled(ctx, l)
+}
+
+func (h *dualFormatHandler) Handle(ctx context.Context, r slog.Record) error {
+    return h.active().Handle(ctx, r)
+}
+
+func (h *dualFormatHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+    if len(attrs) == 0 {
+        return h
+    }
+    return &dualFormatHandler{
+        text:   h.text.WithAttrs(attrs),
+        json:   h.json.WithAttrs(attrs),
+        format: h.format,
+    }
+}
+
+func (h *dualFormatHandler) WithGroup(name string) slog.Handler {
+    if name == "" {
+        return h
+    }
+    return &dualFormatHandler{
+        text:   h.text.WithGroup(name),
+        json:   h.json.WithGroup(name),
+        format: h.format,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

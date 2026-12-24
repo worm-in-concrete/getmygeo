@@ -46,6 +46,7 @@ import (
 	"strings"
 
 	"getmygeo/internal/cli"
+	"getmygeo/internal/hash/fnv"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/protocol/wireframe"
 )
@@ -219,7 +220,7 @@ func callMethod(socketPath, method string) int {
 	// place to second-guess.
 	if v, ok := args["session_id"]; ok {
 		if s, isString := v.(string); isString {
-			args["session_id"] = hashSessionID(s)
+			args["session_id"] = fnv.Sum64(s)
 		}
 	}
 
@@ -254,34 +255,6 @@ func callMethod(socketPath, method string) int {
 		"ok", resp.OK,
 	)
 	return 0
-}
-
-// hashSessionID maps a LuCI session identifier — a 32-character
-// hex string, as returned by ubus_rpc_session — to the uint64 the
-// daemon's store uses to track a poll cursor.
-//
-// FNV-1a, the same function the logging sampler uses. The choice
-// is not cryptographic and does not need to be: the number's only
-// job is to keep different clients' cursors apart in the ring.
-// Two distinct sessions colliding on the same number would share
-// a cursor, which is wrong but harmless — both would see the same
-// stream of events.
-//
-// The mapping must be stable across process restarts, because
-// rpcd spawns a fresh plugin for every call: the same session must
-// reach the same number each time. FNV-1a has no seed and no
-// per-process state, so this holds by construction.
-func hashSessionID(s string) uint64 {
-	const (
-		offset uint64 = 14695981039346656037
-		prime  uint64 = 1099511628211
-	)
-	h := offset
-	for i := 0; i < len(s); i++ {
-		h ^= uint64(s[i])
-		h *= prime
-	}
-	return h
 }
 
 // toRpcdType maps a wireframe FieldSpec type label to the type

@@ -603,6 +603,29 @@ func (s *Sandbox) ReadFile(cat Category, path string) ([]byte, error) {
 	return data, nil
 }
 
+// Open opens path in the given category for streaming reads.
+// The caller must close the returned reader.
+func (s *Sandbox) Open(cat Category, path string) (io.ReadCloser, error) {
+	root, rel, err := s.resolve(cat, path)
+	if err != nil {
+		logging.L.Warn("sandbox: open rejected",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, err
+	}
+
+	f, err := root.Open(rel)
+	if err != nil {
+		logging.L.Debug("sandbox: open failed",
+			"category", cat.String(),
+			"path", path,
+			"err", err)
+		return nil, fmt.Errorf("sandbox: open %s: %w", path, err)
+	}
+	return f, nil
+}
+
 // Stat returns file metadata for path in the given category.
 func (s *Sandbox) Stat(cat Category, path string) (os.FileInfo, error) {
 	root, rel, err := s.resolve(cat, path)

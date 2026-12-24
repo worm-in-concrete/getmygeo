@@ -18,7 +18,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"event.snapshot",
 			wireframe.Spec{
-				Help: "Return the entire audit ring without blocking",
+				Access: wireframe.AccessRead,
+				Help:   "Return the entire audit ring without blocking",
 			},
 			nil,
 			h.snapshot,
@@ -28,7 +29,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"event.wait",
 			wireframe.Spec{
-				Help: "Long-poll the audit ring for new entries",
+				Access: wireframe.AccessRead,
+				Help:   "Long-poll the audit ring for new entries",
 			},
 			nil,
 			h.wait,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -21,6 +20,11 @@ const (
 	// protobuf header, or a plain-text first line.
 	sniffBytes = 512
 
+	// defaultMaxDownloadBytes bounds a single downloaded source.
+	// Generous enough for ~100 MB geosite.dat files while still
+	// preventing runaway streams from filling tmpfs.
+	defaultMaxDownloadBytes int64 = 256 << 20 // 256 MiB
+
 	// httpTimeout bounds a single download. Large lists on a slow
 	// link can take a while; five minutes is a generous ceiling
 	// that still prevents a hung connection from occupying a slot
@@ -32,6 +36,38 @@ const (
 	// uniqueness is needed in the name.
 	downloadName = "download.src"
 )
+
+// countingReader tracks how many bytes were read and fails if the
+// stream exceeds limit bytes.
+type countingReader struct {
+	r     io.Reader
+	n     int64
+	limit int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	if c.limit > 0 && c.n >= c.limit {
+		// Probe one byte to distinguish exact limit from overflow.
+		var probe [1]byte
+		pn, err := c.r.Read(probe[:])
+		if pn > 0 {
+			return 0, fmt.Errorf("source exceeds maximum allowed size (%d bytes)", c.limit)
+		}
+		if err == nil {
+			return 0, nil
+		}
+		return 0, err
+	}
+	if c.limit > 0 {
+		remaining := c.limit - c.n
+		if int64(len(p)) > remaining {
+			p = p[:remaining]
+		}
+	}
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
 
 // fetch downloads the source into the workspace and returns the
 // absolute path and the sniffed source format.
@@ -52,7 +88,7 @@ func fetch(ctx context.Context, req Request, wsDir string) (string, string, erro
 		"url", list.URL,
 	)
 
-	src, err := openSource(ctx, list.URL)
+	src, err := openSource(ctx, req.Sandbox, list.URL)
 	if err != nil {
 		logging.L.ErrorContext(ctx, "fetch: open failed",
 			"list", list.Name, "url", list.URL, "err", err)
@@ -76,30 +112,24 @@ func fetch(ctx context.Context, req Request, wsDir string) (string, string, erro
 		return "", "", fmt.Errorf("fetch: source looks like HTML, not raw data (check URL)")
 	}
 
-	// Collect the rest in memory. Lists are small — tens of bytes
-	// to a few megabytes — so buffering is simpler than streaming
-	// and avoids partial files on mid-download failure.
-	var buf bytes.Buffer
-	buf.Grow(len(head) + 64*1024)
-	buf.Write(head)
-	if _, err := io.Copy(&buf, src); err != nil {
-		return "", "", fmt.Errorf("fetch: read body: %w", err)
-	}
-
-	data := buf.Bytes()
 	srcFmt := sniff(head, list.URL)
-
-	// Write to the workspace. The file name is fixed; the workspace
-	// directory is what provides uniqueness.
 	tmpPath := filepath.Join(wsDir, downloadName)
-	if err := req.Sandbox.WriteFile(sandbox.Tmp, tmpPath, data); err != nil {
+
+	// Stream directly into the workspace file without buffering the
+	// entire response in memory (geosite.dat can be ~90+ MB).
+	cr := &countingReader{
+		r:     io.MultiReader(bytes.NewReader(head), src),
+		limit: defaultMaxDownloadBytes,
+	}
+	if err := req.Sandbox.WriteStream(sandbox.Tmp, tmpPath, cr); err != nil {
+		_ = req.Sandbox.Remove(sandbox.Tmp, tmpPath)
 		return "", "", fmt.Errorf("fetch: write: %w", err)
 	}
 
 	logging.L.InfoContext(ctx, "fetch: done",
 		"list", list.Name,
 		"format", srcFmt,
-		"size", len(data),
+		"size", cr.n,
 	)
 	return tmpPath, srcFmt, nil
 }
@@ -107,9 +137,8 @@ func fetch(ctx context.Context, req Request, wsDir string) (string, string, erro
 // openSource returns a reader for the source URL.
 //
 // Recognized schemes: http, https, file, or a bare filesystem path.
-// The bare-path form exists for local testing and for sources that
-// have been pre-staged on the router.
-func openSource(ctx context.Context, url string) (io.ReadCloser, error) {
+// Local paths (file:// and bare paths) are confined to sandbox roots.
+func openSource(ctx context.Context, sb *sandbox.Sandbox, url string) (io.ReadCloser, error) {
 	switch {
 	case strings.HasPrefix(url, "http://"), strings.HasPrefix(url, "https://"):
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -128,11 +157,28 @@ func openSource(ctx context.Context, url string) (io.ReadCloser, error) {
 		return resp.Body, nil
 
 	case strings.HasPrefix(url, "file://"):
-		return os.Open(strings.TrimPrefix(url, "file://"))
+		return openSandboxedLocal(sb, strings.TrimPrefix(url, "file://"))
 
 	default:
-		return os.Open(url)
+		return openSandboxedLocal(sb, url)
 	}
+}
+
+// openSandboxedLocal opens a local source strictly through the sandbox
+// roots (Tmp, Output, Configs).
+func openSandboxedLocal(sb *sandbox.Sandbox, path string) (io.ReadCloser, error) {
+	if !filepath.IsAbs(path) {
+		return nil, fmt.Errorf("local source path must be absolute: %q", path)
+	}
+	var lastErr error
+	for _, cat := range []sandbox.Category{sandbox.Tmp, sandbox.Output, sandbox.Configs} {
+		f, err := sb.Open(cat, path)
+		if err == nil {
+			return f, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("local source %q not accessible in sandbox: %w", path, lastErr)
 }
 
 // looksHTML reports whether the leading bytes look like an HTML

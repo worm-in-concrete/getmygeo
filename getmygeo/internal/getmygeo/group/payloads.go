@@ -14,6 +14,10 @@
 // the concepts do.
 package group
 
+// ─── group.all ──────────────────────────────────────────────────────────
+
+type AllPayload struct{}
+
 // ─── group.create ───────────────────────────────────────────────────────
 
 type CreatePayload struct {
@@ -42,6 +46,10 @@ type DeletePayload struct {
 }
 
 // ─── responses ──────────────────────────────────────────────────────────
+
+type AllResponse struct {
+    Groups []GroupInfo `json:"groups"`
+}
 
 type CreateResponse struct {
     Group GroupInfo `json:"group"`

@@ -337,6 +337,10 @@ type ConfigProvider interface {
     // конфига, в порядке секций. Пустой список означает,
     // что групп нет.
     GroupNames() []string
+
+    // Groups возвращает снимок всех именованных групп с их составом
+    // в порядке секций конфига.
+    Groups() []GroupInfo
 }
 
 // FilesProvider reports metadata for target files on disk.
@@ -376,6 +380,12 @@ type ListInfo struct {
     // Interval — свой интервал в минутах (0 = глобальный).
     Interval int `json:"interval,omitempty"`
 
+    // Timezone — часовой пояс списка (IANA).
+    Timezone string `json:"timezone,omitempty"`
+
+    // At — фиксированное время запуска (HH:MM).
+    At string `json:"at,omitempty"`
+
     // Target is the absolute path where the compiled file lives
     // (or would live). Computed from the configuration; does not
     // require the file to exist.
@@ -390,6 +400,12 @@ type ListInfo struct {
     // Handlers that need to pick a sandbox category for the target
     // use this to decide between Output and Configs.
     OutType string `json:"output_type,omitempty"`
+}
+
+// GroupInfo describes one configured group and its members.
+type GroupInfo struct {
+    Name    string   `json:"name"`
+    Members []string `json:"members"`
 }
 
 // FileInfo describes a compiled file on disk.

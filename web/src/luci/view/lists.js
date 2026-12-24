@@ -41,6 +41,7 @@ return view.extend({
             api.call('list.all', {}),
             L.require('getmygeo.modal-list'),
             L.require('getmygeo.modal-groups'),
+            api.call('group.all', {}).catch(function () { return null; }),
         ]);
     },
 
@@ -48,6 +49,11 @@ return view.extend({
         var resp = results[1];
         var listModal = results[2];
         var groupsModal = results[3];
+        var groupsResp = results[4];
+        var groups = (groupsResp && groupsResp.ok === true &&
+            groupsResp.data && Array.isArray(groupsResp.data.groups))
+            ? groupsResp.data.groups
+            : readGroups();
 
         var root = api.ui.renderListsPage(resp);
 
@@ -95,7 +101,7 @@ return view.extend({
 
             onEditGroups: function () {
                 var lists = (resp && resp.data && resp.data.lists) || [];
-                groupsModal.open(lists, readGroups(), {
+                groupsModal.open(lists, groups, {
                     onChanged: reload,
                 });
             },

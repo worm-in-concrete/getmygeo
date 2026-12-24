@@ -15,11 +15,23 @@ func Register(pnl *wireframe.Panel, a *app.App) {
     a.Module("group", func() {
         h := &Handlers{app: a}
 
+        wireframe.Register[AllPayload](
+            pnl,
+            "group.all",
+            wireframe.Spec{
+                Access: wireframe.AccessRead,
+                Help:   "List all configured groups and their members",
+            },
+            nil,
+            h.all,
+        )
+
         wireframe.Register[CreatePayload](
             pnl,
             "group.create",
             wireframe.Spec{
-                Help: "Create a new empty group",
+                Access: wireframe.AccessWrite,
+                Help:   "Create a new empty group",
             },
             []wireframe.Validator[CreatePayload]{
                 RequireName(func(p CreatePayload) string { return p.Name }),
@@ -32,7 +44,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
             pnl,
             "group.set",
             wireframe.Spec{
-                Help: "Rename a group",
+                Access: wireframe.AccessWrite,
+                Help:   "Rename a group",
             },
             []wireframe.Validator[SetPayload]{
                 RequireName(func(p SetPayload) string { return p.Name }),
@@ -47,7 +60,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
             pnl,
             "group.delete",
             wireframe.Spec{
-                Help: "Delete a group; its lists become ungrouped",
+                Access: wireframe.AccessWrite,
+                Help:   "Delete a group; its lists become ungrouped",
             },
             []wireframe.Validator[DeletePayload]{
                 RequireName(func(p DeletePayload) string { return p.Name }),

@@ -55,6 +55,7 @@ export function createPoller({
     wait,
     onBatch,
     onError,
+    onNewSession,
     timeout = DEFAULT_TIMEOUT_SECONDS,
     minBackoff = DEFAULT_MIN_BACKOFF,
     maxBackoff = DEFAULT_MAX_BACKOFF,
@@ -106,7 +107,15 @@ export function createPoller({
         // preceded it.
         backoff = minBackoff;
 
-        const entries = Array.isArray(result.entries) ? result.entries : [];
+        if (result && result.newSession && typeof onNewSession === 'function') {
+            try {
+                onNewSession();
+            } catch (err) {
+                if (onError) onError(err);
+            }
+        }
+
+        const entries = result && Array.isArray(result.entries) ? result.entries : [];
         if (entries.length > 0) {
             // Decode one by one. A single malformed entry should
             // not discard the whole batch; it is reported and

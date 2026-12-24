@@ -13,6 +13,29 @@ type Handlers struct {
     app *app.App
 }
 
+// all returns all configured groups with their member lists.
+func (h *Handlers) all(
+    ctx context.Context,
+    _ wireframe.Caller,
+    _ AllPayload,
+) wireframe.Response {
+    if err := ctx.Err(); err != nil {
+        return wireframe.NewError(err)
+    }
+
+    src := h.app.Config.Groups()
+    out := make([]GroupInfo, 0, len(src))
+    for _, g := range src {
+        members := g.Members
+        if members == nil {
+            members = []string{}
+        }
+        out = append(out, GroupInfo{Name: g.Name, Members: members})
+    }
+
+    return wireframe.NewData(AllResponse{Groups: out})
+}
+
 // create adds an empty group.
 //
 // Empty means no members. The client populates it by moving

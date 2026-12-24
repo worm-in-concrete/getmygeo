@@ -20,7 +20,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"meta.version",
 			wireframe.Spec{
-				Help: "Report build and platform information",
+				Access: wireframe.AccessRead,
+				Help:   "Report build and platform information",
 			},
 			nil,
 			h.version,
@@ -30,17 +31,19 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"meta.methods",
 			wireframe.Spec{
-				Help: "List every registered command with its help string",
+				Access: wireframe.AccessRead,
+				Help:   "List every registered command with its help string",
 			},
 			nil,
 			h.methods(pnl),
 		)
-		
+
 		wireframe.Register[SchemaPayload](
 			pnl,
 			"meta.schema",
 			wireframe.Spec{
-				Help: "Describe the payload fields of one command",
+				Access: wireframe.AccessRead,
+				Help:   "Describe the payload fields of one command",
 			},
 			nil,
 			h.schema(pnl),
@@ -50,7 +53,8 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			pnl,
 			"meta.manifest",
 			wireframe.Spec{
-				Help: "Describe every registered command with its payload schema",
+				Access: wireframe.AccessRead,
+				Help:   "Describe every registered command with its payload schema",
 			},
 			nil,
 			h.manifest(pnl),
@@ -72,6 +76,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			"meta.help",
 			wireframe.Spec{
 				Kind:    wireframe.KindAspect,
+				Access:  wireframe.AccessRead,
 				Aspects: []string{"help"},
 				Help:    "Show help for every registered command",
 			},

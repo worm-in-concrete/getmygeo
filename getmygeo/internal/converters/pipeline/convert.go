@@ -64,16 +64,18 @@ func convertToDat(ctx context.Context, req Request, srcPath, srcFmt, wsDir, tag 
 
 	if list.Type == "ip" {
 		sections, err := dat.ParseGeoIPText(req.Sandbox, sandbox.Tmp, srcPath, tag)
-		if err == nil && len(sections) > 0 {
-			if err := dat.EncodeGeoIPFile(sections, outPath, req.Sandbox); err != nil {
-				return "", fmt.Errorf("convert: encode geoip: %w", err)
-			}
-			logging.L.InfoContext(ctx, "convert: geoip encoded",
-				"list", list.Name, "tag", tag)
-			return outPath, nil
+		if err != nil {
+			return "", fmt.Errorf("convert: parse geoip: %w", err)
 		}
-		logging.L.WarnContext(ctx, "convert: ip parse failed, trying domain",
-			"list", list.Name, "err", err)
+		if len(sections) == 0 {
+			return "", fmt.Errorf("convert: parse geoip: no entries for list %q", list.Name)
+		}
+		if err := dat.EncodeGeoIPFile(sections, outPath, req.Sandbox); err != nil {
+			return "", fmt.Errorf("convert: encode geoip: %w", err)
+		}
+		logging.L.InfoContext(ctx, "convert: geoip encoded",
+			"list", list.Name, "tag", tag)
+		return outPath, nil
 	}
 
 	sections, err := dat.ParseGeositeText(req.Sandbox, sandbox.Tmp, srcPath, tag)
