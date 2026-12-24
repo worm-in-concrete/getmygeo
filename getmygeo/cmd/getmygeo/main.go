@@ -19,6 +19,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"log/syslog"
 	"os"
 	"os/signal"
 	"runtime"
