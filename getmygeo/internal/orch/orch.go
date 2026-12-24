@@ -48,6 +48,12 @@ const defaultParallel = 2
 // semaphore slot forever.
 const runTimeout = 5 * time.Minute
 
+// HookTrigger notifies the broker (or in-process hook runner) that a list
+// update deployed new content so matching post-hooks can run debounced.
+type HookTrigger interface {
+	TriggerHook(ctx context.Context, listName, groupName string, changed bool) error
+}
+
 // Orch runs list updates in the background.
 //
 // Orch is safe for concurrent use. Update may be called from any
@@ -61,6 +67,10 @@ type Orch struct {
 	// nil disables metadata persistence (useful in lightweight tests).
 	muMeta sync.RWMutex
 	meta   *state.Store
+
+	// hooks receives post-update notifications for debounced hook execution.
+	muHook sync.RWMutex
+	hooks  HookTrigger
 
 	// env is the current consistent snapshot of config, sandbox,
 	// and scratch. It is read on every run and replaced on reload.
@@ -140,6 +150,20 @@ func (o *Orch) MetaStore() *state.Store {
 	o.muMeta.RLock()
 	defer o.muMeta.RUnlock()
 	return o.meta
+}
+
+// SetHookTrigger attaches a post-update hook trigger (broker IPC or in-process).
+func (o *Orch) SetHookTrigger(ht HookTrigger) {
+	o.muHook.Lock()
+	o.hooks = ht
+	o.muHook.Unlock()
+}
+
+// HookTrigger returns the attached post-update hook trigger, or nil.
+func (o *Orch) HookTrigger() HookTrigger {
+	o.muHook.RLock()
+	defer o.muHook.RUnlock()
+	return o.hooks
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -428,6 +452,16 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 		if saveErr := ms.Save(env.Sandbox); saveErr != nil {
 			logging.L.WarnContext(ctx, "orch: state save failed",
 				"list", name, "err", saveErr)
+		}
+	}
+
+	if !res.NotModified && !res.Skipped {
+		if ht := o.HookTrigger(); ht != nil {
+			groupName := cfg.GroupOfList(name)
+			if err := ht.TriggerHook(ctx, name, groupName, true); err != nil {
+				logging.L.WarnContext(ctx, "orch: hook trigger failed",
+					"list", name, "group", groupName, "err", err)
+			}
 		}
 	}
 

@@ -201,3 +201,34 @@ func TestValidatePhase3ListOptions(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateHook(t *testing.T) {
+	goods := []*Hook{
+		{Name: "h1", Enabled: true, Type: "service", Target: "dnsmasq", Action: "reload", Debounce: 5},
+		{Name: "h2", Enabled: true, Type: "dae", Action: "restart"},
+		{Name: "h3", Enabled: true, Type: "shell", Command: "echo updated"},
+		{Name: "h4", Enabled: true, Type: "script", Target: "/etc/getmygeo/hook.sh"},
+	}
+	for _, h := range goods {
+		if err := ValidateHook(h); err != nil {
+			t.Errorf("valid hook %s rejected: %v", h.Name, err)
+		}
+	}
+
+	bads := []*Hook{
+		{Name: "bad name", Type: "dae"},
+		{Name: "bad-type", Type: "exec"},
+		{Name: "bad-svc-trav", Type: "service", Target: "../bin/sh", Action: "reload"},
+		{Name: "bad-svc-slash", Type: "service", Target: "a/b", Action: "reload"},
+		{Name: "bad-svc-dot", Type: "service", Target: ".hidden", Action: "reload"},
+		{Name: "bad-dae-act", Type: "dae", Action: "stop"},
+		{Name: "bad-shell-empty", Type: "shell", Command: "   "},
+		{Name: "bad-shell-nul", Type: "shell", Command: "echo\x00bad"},
+		{Name: "bad-debounce", Type: "dae", Debounce: 301},
+	}
+	for _, h := range bads {
+		if err := ValidateHook(h); err == nil {
+			t.Errorf("expected error for %s", h.Name)
+		}
+	}
+}

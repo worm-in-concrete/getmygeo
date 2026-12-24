@@ -8,11 +8,22 @@ PROG=/usr/bin/getmygeo
 
 start_service() {
 	local memlimit=""
+	local no_drop_privs=""
+	local rpcd_sock=""
 	[ -r /etc/default/getmygeo ] && . /etc/default/getmygeo
 	[ -z "$memlimit" ] && memlimit="${GOMEMLIMIT:-}"
+	[ -z "$no_drop_privs" ] && no_drop_privs="${GETMYGEO_NO_DROP_PRIVS:-}"
+	[ -z "$rpcd_sock" ] && rpcd_sock="${GETMYGEO_RPCD_SOCK:-}"
 
 	procd_open_instance getmygeo
-	procd_set_param command "$PROG" daemon
+	procd_set_param command "$PROG"
+	if [ "$no_drop_privs" = "1" ] || [ "$no_drop_privs" = "true" ]; then
+		procd_append_param command --no-drop-privs
+	fi
+	if [ -n "$rpcd_sock" ]; then
+		procd_append_param command --rpcd-socket "$rpcd_sock"
+	fi
+	procd_append_param command daemon
 	if [ -n "$memlimit" ]; then
 		procd_set_param env GOMEMLIMIT="$memlimit"
 	fi

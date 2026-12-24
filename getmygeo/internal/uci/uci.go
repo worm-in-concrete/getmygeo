@@ -38,11 +38,13 @@ type List struct {
 
 // Default fetch, state, and sanity check settings.
 const (
-	DefaultStateDir      = "/var/lib/getmygeo"
-	DefaultTimeoutSec    = 300
-	DefaultRetries       = 2
-	DefaultMaxDownloadMB = 256
-	DefaultMaxDropPct    = 80
+	DefaultStateDir        = "/var/lib/getmygeo"
+	DefaultTimeoutSec      = 300
+	DefaultRetries         = 2
+	DefaultMaxDownloadMB   = 256
+	DefaultMaxDropPct      = 80
+	DefaultHookDebounceSec = 3
+	DefaultDaemonUser      = "getmygeo"
 )
 
 // Config is everything the daemon needs from UCI.
@@ -55,6 +57,7 @@ type Config struct {
 
 	Proxy         string // optional global HTTP/SOCKS5 proxy URL
 	UserAgent     string // optional global User-Agent header
+	DaemonUser    string // unprivileged user for child daemon (default DefaultDaemonUser)
 	TimeoutSec    int    // HTTP request timeout in seconds; 0 means DefaultTimeoutSec
 	Retries       int    // transient fetch retries (0 disables retries when explicitly set)
 	MaxDownloadMB int    // max downloaded source size in MiB; 0 means DefaultMaxDownloadMB
@@ -67,6 +70,7 @@ type Config struct {
 
 	Lists  []List
 	Groups []Group
+	Hooks  []Hook
 }
 
 // FindList returns the list with the given name, or nil.
@@ -210,6 +214,74 @@ type Group struct {
 	// Members are the list names in this group, in the order
 	// they appeared in the config.
 	Members []string
+}
+
+// Hook is one `config hook` section executed by the privileged broker
+// after matching lists finish updating with changes.
+type Hook struct {
+	Section  string   // section label for logs
+	Name     string   // hook identifier (section name or option name)
+	Enabled  bool     // default true
+	Type     string   // service | dae | shell | script
+	Target   string   // service name (for "service") or script path (for "script")
+	Action   string   // reload | restart | start | stop | reopen
+	Command  string   // shell command line (for "shell", root-owned config only)
+	Debounce int      // seconds to coalesce batch updates (0 = DefaultHookDebounceSec)
+	Lists    []string // list names that trigger this hook ("*" matches all lists)
+	Groups   []string // group names that trigger this hook ("*" matches any group)
+}
+
+// FindHook returns the hook with the given name, or nil.
+func (c *Config) FindHook(name string) *Hook {
+	for i := range c.Hooks {
+		if c.Hooks[i].Name == name {
+			return &c.Hooks[i]
+		}
+	}
+	return nil
+}
+
+// GroupOfList returns the name of the group containing listName, or "".
+func (c *Config) GroupOfList(listName string) string {
+	for i := range c.Groups {
+		g := &c.Groups[i]
+		if g.Name == "" {
+			continue
+		}
+		for _, m := range g.Members {
+			if m == listName {
+				return g.Name
+			}
+		}
+	}
+	return ""
+}
+
+// HooksFor returns enabled hooks bound to listName or groupName.
+// Unbound hooks (empty Lists and empty Groups) never match; use "*" explicitly
+// to match all lists or all grouped lists.
+func (c *Config) HooksFor(listName, groupName string) []*Hook {
+	var out []*Hook
+	for i := range c.Hooks {
+		h := &c.Hooks[i]
+		if !h.Enabled {
+			continue
+		}
+		if matchesHookTarget(h.Lists, listName) ||
+			(groupName != "" && matchesHookTarget(h.Groups, groupName)) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func matchesHookTarget(entries []string, name string) bool {
+	for _, e := range entries {
+		if e == "*" || e == name {
+			return true
+		}
+	}
+	return false
 }
 
 // ─────────────────────────────────────────────────────────────────────────

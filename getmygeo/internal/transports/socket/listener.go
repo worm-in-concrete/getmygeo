@@ -43,6 +43,11 @@ type ListenerConfig struct {
 
 	// Mode — права на сокет-файл. Если 0 — используется defaultMode.
 	Mode os.FileMode
+
+	// Chown enables explicit ownership assignment after bind.
+	Chown    bool
+	OwnerUID int
+	OwnerGID int
 }
 
 // Listener управляет жизненным циклом unix-сокета.
@@ -54,9 +59,13 @@ type ListenerConfig struct {
 // Listener идемпотентен по Close: повторный вызов не паникует
 // и не возвращает ошибку.
 type Listener struct {
-	path string
-	mode os.FileMode
-	ln   *net.UnixListener
+	path     string
+	mode     os.FileMode
+	chown    bool
+	ownerUID int
+	ownerGID int
+	ownsFile bool
+	ln       *net.UnixListener
 
 	mu     sync.Mutex
 	closed bool
@@ -76,9 +85,37 @@ func NewListener(cfg ListenerConfig) *Listener {
 		mode = defaultMode
 	}
 	return &Listener{
-		path: cfg.Path,
-		mode: mode,
+		path:     cfg.Path,
+		mode:     mode,
+		chown:    cfg.Chown,
+		ownerUID: cfg.OwnerUID,
+		ownerGID: cfg.OwnerGID,
+		ownsFile: true,
 	}
+}
+
+// NewListenerFromFile wraps an inherited Unix listener descriptor passed by
+// the parent broker. Closing it does not unlink the socket path.
+func NewListenerFromFile(f *os.File, path string) (*Listener, error) {
+	if f == nil {
+		return nil, fmt.Errorf("socket: nil listener file")
+	}
+	ln, err := net.FileListener(f)
+	_ = f.Close()
+	if err != nil {
+		return nil, fmt.Errorf("socket: file listener %s: %w", path, err)
+	}
+	uln, ok := ln.(*net.UnixListener)
+	if !ok {
+		_ = ln.Close()
+		return nil, fmt.Errorf("socket: inherited fd for %s is not a unix listener", path)
+	}
+	uln.SetUnlinkOnClose(false)
+	return &Listener{
+		path:     path,
+		ln:       uln,
+		ownsFile: false,
+	}, nil
 }
 
 // Open создаёт unix-сокет и начинает принимать входящие соединения.
@@ -127,6 +164,13 @@ func (l *Listener) Open() error {
 		return fmt.Errorf("socket: listen %s: %w", l.path, err)
 	}
 
+	if l.chown {
+		if err := os.Chown(l.path, l.ownerUID, l.ownerGID); err != nil {
+			logging.L.Warn("socket: chown failed",
+				"path", l.path, "uid", l.ownerUID, "gid", l.ownerGID, "err", err)
+		}
+	}
+
 	if err := os.Chmod(l.path, l.mode); err != nil {
 		// Chmod не критичен для работы, но важен для безопасности.
 		// Логируем Warn и продолжаем — сокет уже создан, закрывать
@@ -138,6 +182,18 @@ func (l *Listener) Open() error {
 	l.ln = ln
 	logging.L.Info("socket: listening", "path", l.path, "mode", l.mode)
 	return nil
+}
+
+// File returns a duplicated *os.File for passing this listener to a child
+// process via exec.Cmd.ExtraFiles.
+func (l *Listener) File() (*os.File, error) {
+	l.mu.Lock()
+	ln := l.ln
+	l.mu.Unlock()
+	if ln == nil {
+		return nil, net.ErrClosed
+	}
+	return ln.File()
 }
 
 // probeStale проверяет, не занят ли путь живым процессом.
@@ -230,9 +286,11 @@ func (l *Listener) Close() error {
 		l.ln = nil
 	}
 
-	if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
-		if firstErr == nil {
-			firstErr = err
+	if l.ownsFile {
+		if err := os.Remove(l.path); err != nil && !os.IsNotExist(err) {
+			if firstErr == nil {
+				firstErr = err
+			}
 		}
 	}
 

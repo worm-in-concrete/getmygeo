@@ -26,7 +26,7 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 	// SectionGlobal writes into Config; SectionList appends a List
 	// and writes into it. Validating everything against *Config works
 	// only while no list section exists, which is not the case.
-	var globalSpecs, listSpecs, groupSpecs []SectionSpec
+	var globalSpecs, listSpecs, groupSpecs, hookSpecs []SectionSpec
 	for _, sec := range sections {
 		switch sec.Kind {
 		case SectionGlobal:
@@ -35,6 +35,8 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 			listSpecs = append(listSpecs, sec)
 		case SectionGroup:
 			groupSpecs = append(groupSpecs, sec)
+		case SectionHook:
+			hookSpecs = append(hookSpecs, sec)
 		}
 	}
 	if len(globalSpecs) > 0 {
@@ -49,6 +51,11 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 	}
 	if len(groupSpecs) > 0 {
 		if err := validateSchema(groupSpecs, &Group{}); err != nil {
+			return err
+		}
+	}
+	if len(hookSpecs) > 0 {
+		if err := validateSchema(hookSpecs, &Hook{}); err != nil {
 			return err
 		}
 	}
@@ -151,6 +158,23 @@ func parseFile(path string, sections []SectionSpec, cfg *Config) error {
 					Name:    name,
 				})
 				currentValue = reflect.ValueOf(&cfg.Groups[len(cfg.Groups)-1]).Elem()
+
+			case SectionHook:
+				idx := anonCounters[secType]
+				anonCounters[secType]++
+
+				label := secName
+				if label == "" {
+					label = fmt.Sprintf("@%s[%d]", secType, idx)
+				}
+
+				cfg.Hooks = append(cfg.Hooks, Hook{
+					Section: label,
+					Name:    secName,
+					Enabled: true,
+					Action:  "reload",
+				})
+				currentValue = reflect.ValueOf(&cfg.Hooks[len(cfg.Hooks)-1]).Elem()
 			}
 
 		case "option", "list":

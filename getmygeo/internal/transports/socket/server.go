@@ -68,6 +68,7 @@ type Server struct {
 	listener    *Listener
 	codec       *wireframe.Codec
 	connTimeout time.Duration
+	transport   wireframe.Transport
 
 	wg sync.WaitGroup
 }
@@ -84,6 +85,11 @@ type ServerOptions struct {
 	// not recommended: a stalled client would leak its goroutine
 	// until the process exits.
 	ConnTimeout time.Duration
+
+	// Transport identifies callers arriving on this listener (for example
+	// "socket" for the admin socket or "rpcd" for the rpcd socket).
+	// Empty defaults to "socket".
+	Transport wireframe.Transport
 }
 
 // NewServer constructs a Server around an already-configured Listener.
@@ -110,10 +116,16 @@ func NewServer(l *Listener, opts ServerOptions) *Server {
 		connTimeout = defaultConnTimeout
 	}
 
+	transport := opts.Transport
+	if transport == "" {
+		transport = wireframe.Transport("socket")
+	}
+
 	return &Server{
 		listener:    l,
 		codec:       codec,
 		connTimeout: connTimeout,
+		transport:   transport,
 	}
 }
 
@@ -372,8 +384,11 @@ func (s *Server) trySendError(conn net.Conn, caller wireframe.Caller, msg string
 func (s *Server) buildCaller(conn net.Conn) wireframe.Caller {
 	peer := peerCred(conn)
 
-	transport := wireframe.Transport("socket")
-	if peer.Available && peer.PID == uint32(os.Getpid()) {
+	transport := s.transport
+	if transport == "" {
+		transport = wireframe.Transport("socket")
+	}
+	if transport == "socket" && peer.Available && peer.PID == uint32(os.Getpid()) {
 		transport = "internal"
 	}
 

@@ -57,6 +57,9 @@ func Encode(cfg *Config) []byte {
 	for i := range cfg.Groups {
 		writeGroup(&b, &cfg.Groups[i])
 	}
+	for i := range cfg.Hooks {
+		writeHook(&b, &cfg.Hooks[i])
+	}
 
 	return b.Bytes()
 }
@@ -88,6 +91,9 @@ func writeGlobal(b *bytes.Buffer, cfg *Config) {
 	}
 	if cfg.UserAgent != "" {
 		writeOption(b, "user_agent", cfg.UserAgent)
+	}
+	if cfg.DaemonUser != "" && cfg.DaemonUser != DefaultDaemonUser {
+		writeOption(b, "daemon_user", cfg.DaemonUser)
 	}
 	if cfg.TimeoutSec > 0 && cfg.TimeoutSec != DefaultTimeoutSec {
 		writeOption(b, "timeout", strconv.Itoa(cfg.TimeoutSec))
@@ -221,6 +227,46 @@ func writeGroup(b *bytes.Buffer, g *Group) {
 
 	for _, m := range g.Members {
 		writeListOption(b, "member", m)
+	}
+
+	b.WriteByte('\n')
+}
+
+func writeHook(b *bytes.Buffer, h *Hook) {
+	if h.Name != "" && ValidGroupName(h.Name) {
+		b.WriteString("config hook '")
+		b.WriteString(h.Name)
+		b.WriteString("'\n")
+	} else {
+		b.WriteString("config hook\n")
+		if h.Name != "" {
+			writeOption(b, "name", h.Name)
+		}
+	}
+
+	if !h.Enabled {
+		writeOption(b, "enabled", "0")
+	}
+	if h.Type != "" {
+		writeOption(b, "type", h.Type)
+	}
+	if h.Target != "" {
+		writeOption(b, "target", h.Target)
+	}
+	if h.Action != "" && h.Action != "reload" {
+		writeOption(b, "action", h.Action)
+	}
+	if h.Command != "" {
+		writeOption(b, "command", h.Command)
+	}
+	if h.Debounce > 0 {
+		writeOption(b, "debounce", strconv.Itoa(h.Debounce))
+	}
+	for _, l := range h.Lists {
+		writeListOption(b, "list", l)
+	}
+	for _, g := range h.Groups {
+		writeListOption(b, "group", g)
 	}
 
 	b.WriteByte('\n')
