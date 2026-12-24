@@ -416,6 +416,12 @@ func DecodeSingBoxJSON(r io.Reader, w io.Writer) (canonical.Stats, error) {
 	if _, err := dec.Token(); err != nil {
 		return stats, fmt.Errorf("singbox json decode end: %w", err)
 	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return stats, fmt.Errorf("singbox json decode: unexpected trailing token")
+		}
+		return stats, fmt.Errorf("singbox json decode trailing: %w", err)
+	}
 	if err := bw.Flush(); err != nil {
 		return stats, err
 	}
