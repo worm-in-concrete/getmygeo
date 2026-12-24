@@ -195,6 +195,12 @@ func writeList(b *bytes.Buffer, l *List) {
 	if l.SplitMode != "" {
 		writeOption(b, "split_mode", l.SplitMode)
 	}
+	if l.FormatVersion > 0 {
+		writeOption(b, "format_version", strconv.Itoa(l.FormatVersion))
+	}
+	if l.FormatTarget != "" {
+		writeOption(b, "format_target", l.FormatTarget)
+	}
 
 	b.WriteByte('\n')
 }

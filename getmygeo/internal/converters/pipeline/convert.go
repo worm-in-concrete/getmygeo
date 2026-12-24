@@ -3,11 +3,15 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 
 	"getmygeo/internal/canonical"
 	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/converters/mrs"
+	"getmygeo/internal/converters/srs"
+	"getmygeo/internal/converters/textfmt"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
 )
@@ -51,15 +55,142 @@ func convert(
 	case "plain":
 		outPath, stats, err := convertToPlain(ctx, req, srcPath, srcFmt, wsDir, alreadyProcessed)
 		return outPath, stats, err == nil, err
-	case "srs":
-		return "", canonical.Stats{}, false, fmt.Errorf("convert: plain->srs not implemented yet")
+	case "srs", "json", "dnsmasq", "nftables", "adblock", "mihomo":
+		outPath, stats, err := convertViaCanonical(ctx, req, srcPath, srcFmt, wsDir, outType, alreadyProcessed)
+		return outPath, stats, err == nil, err
+	case "mrs":
+		return "", canonical.Stats{}, false, mrs.ErrUnsupported
 	default:
 		return "", canonical.Stats{}, false, fmt.Errorf("convert: unknown output_type %q", outType)
 	}
 }
 
-// convertToDat produces a v2ray-compatible .dat file from a plain source
-// (or from a .dat source when canonical extraction/filtering is enabled).
+// prepareCanonical stages any non-plain input as canonical plain text and
+// applies per-list filters/overrides/aggregation/split when not already
+// processed by mergeSources.
+func prepareCanonical(
+	req Request,
+	srcPath string,
+	srcFmt string,
+	wsDir string,
+	alreadyProcessed bool,
+) (string, canonical.Stats, bool, error) {
+	parsePath := srcPath
+	if srcFmt != "plain" {
+		staged, err := stageCanonicalPlain(req, srcPath, srcFmt, wsDir, stagedCanonicalName)
+		if err != nil {
+			return "", canonical.Stats{}, false, err
+		}
+		parsePath = staged
+	}
+
+	if !alreadyProcessed && hasCanonicalTransforms(req.List) {
+		opts, err := listCanonicalOptions(req.List)
+		if err != nil {
+			return "", canonical.Stats{}, false, fmt.Errorf("convert: %w", err)
+		}
+		filteredPath := filepath.Join(wsDir, "filtered.txt")
+		st, err := processCanonicalFile(req.Sandbox, parsePath, filteredPath, opts)
+		if err != nil {
+			return "", st, false, fmt.Errorf("convert: canonical process: %w", err)
+		}
+		return filteredPath, st, true, nil
+	}
+	return parsePath, canonical.Stats{}, false, nil
+}
+
+// convertViaCanonical converts any supported input format into a Phase 4
+// target format (srs, sing-box json, dnsmasq, nftables, adblock, mihomo)
+// through the canonical plain-text pipeline.
+func convertViaCanonical(
+	ctx context.Context,
+	req Request,
+	srcPath string,
+	srcFmt string,
+	wsDir string,
+	outType string,
+	alreadyProcessed bool,
+) (string, canonical.Stats, error) {
+	canonPath, canonStats, hasCanonStats, err := prepareCanonical(req, srcPath, srcFmt, wsDir, alreadyProcessed)
+	if err != nil {
+		return "", canonStats, err
+	}
+
+	outPath := filepath.Join(wsDir, convertedName)
+	encStats, err := encodeFromCanonical(req, canonPath, outPath, outType)
+	if err != nil {
+		return "", encStats, fmt.Errorf("convert: %s: %w", outType, err)
+	}
+
+	// Prefer the encoder's emitted record count when it filtered rule kinds
+	// (e.g. dnsmasq skipping CIDRs, nftables skipping domains).
+	stats := encStats
+	if hasCanonStats && stats.Total == 0 && canonStats.Total == 0 {
+		stats = canonStats
+	}
+
+	logging.L.InfoContext(ctx, "convert: encoded",
+		"list", req.List.Name,
+		"src_format", srcFmt,
+		"out_type", outType,
+		"records", stats.Total)
+	return outPath, stats, nil
+}
+
+func encodeFromCanonical(req Request, canonPath, outPath, outType string) (canonical.Stats, error) {
+	rc, err := req.Sandbox.Open(sandbox.Tmp, canonPath)
+	if err != nil {
+		return canonical.Stats{}, err
+	}
+	defer rc.Close()
+
+	pr, pw := io.Pipe()
+	type encRes struct {
+		stats canonical.Stats
+		err   error
+	}
+	resCh := make(chan encRes, 1)
+
+	go func() {
+		var (
+			st  canonical.Stats
+			err error
+		)
+		switch outType {
+		case "srs":
+			st, err = srs.Encode(rc, pw, req.List.FormatVersion)
+		case "json":
+			st, err = textfmt.EncodeSingBoxJSON(rc, pw, req.List.FormatVersion)
+		case "dnsmasq":
+			st, err = textfmt.EncodeDnsmasq(rc, pw, textfmt.ParseDnsmasqTarget(req.List.FormatTarget))
+		case "nftables":
+			st, err = textfmt.EncodeNftables(rc, pw, req.List.FormatTarget)
+		case "adblock":
+			st, err = textfmt.EncodeAdBlock(rc, pw)
+		case "mihomo":
+			behavior := req.List.FormatTarget
+			if behavior == "" && req.List.Type == "ip" {
+				behavior = "ipcidr"
+			}
+			st, err = textfmt.EncodeMihomoYAML(rc, pw, behavior)
+		default:
+			err = fmt.Errorf("unsupported target format %q", outType)
+		}
+		_ = pw.CloseWithError(err)
+		resCh <- encRes{stats: st, err: err}
+	}()
+
+	writeErr := req.Sandbox.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	er := <-resCh
+	if writeErr != nil {
+		return er.stats, writeErr
+	}
+	return er.stats, er.err
+}
+
+// convertToDat produces a v2ray-compatible .dat file from canonical plain
+// text (decoding non-plain inputs first when needed).
 func convertToDat(
 	ctx context.Context,
 	req Request,
@@ -70,37 +201,9 @@ func convertToDat(
 	alreadyProcessed bool,
 ) (string, canonical.Stats, error) {
 	list := req.List
-	if srcFmt != "plain" && !(srcFmt == "dat" && hasCanonicalTransforms(list)) {
-		return "", canonical.Stats{}, fmt.Errorf("convert: %s->dat not supported", srcFmt)
-	}
-
-	parsePath := srcPath
-	var (
-		stats    canonical.Stats
-		hasStats bool
-	)
-
-	if srcFmt == "dat" {
-		staged, err := stageCanonicalPlain(req, srcPath, srcFmt, wsDir, stagedCanonicalName)
-		if err != nil {
-			return "", canonical.Stats{}, err
-		}
-		parsePath = staged
-	}
-
-	if !alreadyProcessed && hasCanonicalTransforms(list) {
-		opts, err := listCanonicalOptions(list)
-		if err != nil {
-			return "", canonical.Stats{}, fmt.Errorf("convert: %w", err)
-		}
-		filteredPath := filepath.Join(wsDir, "filtered.txt")
-		st, err := processCanonicalFile(req.Sandbox, parsePath, filteredPath, opts)
-		if err != nil {
-			return "", st, fmt.Errorf("convert: canonical process: %w", err)
-		}
-		parsePath = filteredPath
-		stats = st
-		hasStats = true
+	parsePath, stats, hasStats, err := prepareCanonical(req, srcPath, srcFmt, wsDir, alreadyProcessed)
+	if err != nil {
+		return "", stats, err
 	}
 
 	outPath := filepath.Join(wsDir, convertedName)
@@ -141,8 +244,8 @@ func convertToDat(
 	return outPath, stats, nil
 }
 
-// convertToPlain extracts a tag payload from .dat or runs canonical
-// transforms on a plain-text source, writing plain text to outPath.
+// convertToPlain extracts or decodes any supported source format into
+// plain text and applies canonical transforms when configured.
 func convertToPlain(
 	ctx context.Context,
 	req Request,
@@ -170,67 +273,64 @@ func convertToPlain(
 		return outPath, stats, nil
 	}
 
-	if srcFmt != "dat" {
-		return "", canonical.Stats{}, fmt.Errorf("convert: %s->plain not supported", srcFmt)
-	}
-
-	extractTag := effectiveSelectTag(req.List)
 	needsTransform := !alreadyProcessed && hasCanonicalTransforms(req.List)
 
-	data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
-	if err != nil {
-		return "", canonical.Stats{}, fmt.Errorf("convert: read source: %w", err)
-	}
-
-	stagePath := outPath
-	if needsTransform {
-		stagePath = filepath.Join(wsDir, stagedCanonicalName)
-	}
-
-	var rawStats canonical.Stats
-	if req.List.Type == "ip" {
-		sections, err := dat.DecodeGeoIPFile(data)
+	// Keep legacy bare-domain WriteGeositePlain when decoding .dat without
+	// Phase 3 canonical transforms.
+	if srcFmt == "dat" && !needsTransform {
+		extractTag := effectiveSelectTag(req.List)
+		data, err := req.Sandbox.ReadFile(sandbox.Tmp, srcPath)
 		if err != nil {
-			return "", canonical.Stats{}, fmt.Errorf("convert: decode geoip: %w", err)
+			return "", canonical.Stats{}, fmt.Errorf("convert: read source: %w", err)
 		}
-		if err := dat.WriteGeoIPPlain(sections, stagePath, extractTag, req.Sandbox); err != nil {
-			return "", canonical.Stats{}, err
-		}
-		count := len(sections[strings.ToUpper(extractTag)])
-		rawStats = canonical.Stats{Total: count, CIDRs: count}
-	} else {
-		sections, err := dat.DecodeGeositeFile(data)
-		if err != nil {
-			return "", canonical.Stats{}, fmt.Errorf("convert: decode geosite: %w", err)
-		}
-		if needsTransform {
-			if err := dat.WriteGeositeCanonical(sections, stagePath, extractTag, req.Sandbox); err != nil {
+		var rawStats canonical.Stats
+		if req.List.Type == "ip" {
+			sections, err := dat.DecodeGeoIPFile(data)
+			if err != nil {
+				return "", canonical.Stats{}, fmt.Errorf("convert: decode geoip: %w", err)
+			}
+			if err := dat.WriteGeoIPPlain(sections, outPath, extractTag, req.Sandbox); err != nil {
 				return "", canonical.Stats{}, err
 			}
+			count := len(sections[strings.ToUpper(extractTag)])
+			rawStats = canonical.Stats{Total: count, CIDRs: count}
 		} else {
-			if err := dat.WriteGeositePlain(sections, stagePath, extractTag, req.Sandbox); err != nil {
+			sections, err := dat.DecodeGeositeFile(data)
+			if err != nil {
+				return "", canonical.Stats{}, fmt.Errorf("convert: decode geosite: %w", err)
+			}
+			if err := dat.WriteGeositePlain(sections, outPath, extractTag, req.Sandbox); err != nil {
 				return "", canonical.Stats{}, err
 			}
+			count := len(sections[strings.ToUpper(extractTag)])
+			rawStats = canonical.Stats{Total: count, Domains: count}
 		}
-		count := len(sections[strings.ToUpper(extractTag)])
-		rawStats = canonical.Stats{Total: count, Domains: count}
+		logging.L.InfoContext(ctx, "convert: plain written",
+			"list", req.List.Name, "tag", extractTag, "records", rawStats.Total)
+		return outPath, rawStats, nil
 	}
 
-	if needsTransform {
-		opts, err := listCanonicalOptions(req.List)
+	stagePath, err := stageCanonicalPlain(req, srcPath, srcFmt, wsDir, stagedCanonicalName)
+	if err != nil {
+		return "", canonical.Stats{}, fmt.Errorf("convert: decode %s: %w", srcFmt, err)
+	}
+	if !needsTransform {
+		stats, err := countPlainRecords(req.Sandbox, stagePath)
 		if err != nil {
-			return "", canonical.Stats{}, fmt.Errorf("convert: %w", err)
+			return "", canonical.Stats{}, fmt.Errorf("convert: count plain: %w", err)
 		}
-		stats, err := processCanonicalFile(req.Sandbox, stagePath, outPath, opts)
-		if err != nil {
-			return "", stats, fmt.Errorf("convert: canonical process: %w", err)
-		}
-		logging.L.InfoContext(ctx, "convert: plain extracted and filtered",
-			"list", req.List.Name, "tag", extractTag, "records", stats.Total)
-		return outPath, stats, nil
+		return stagePath, stats, nil
 	}
 
-	logging.L.InfoContext(ctx, "convert: plain written",
-		"list", req.List.Name, "tag", extractTag, "records", rawStats.Total)
-	return outPath, rawStats, nil
+	opts, err := listCanonicalOptions(req.List)
+	if err != nil {
+		return "", canonical.Stats{}, fmt.Errorf("convert: %w", err)
+	}
+	stats, err := processCanonicalFile(req.Sandbox, stagePath, outPath, opts)
+	if err != nil {
+		return "", stats, fmt.Errorf("convert: canonical process: %w", err)
+	}
+	logging.L.InfoContext(ctx, "convert: plain decoded and filtered",
+		"list", req.List.Name, "src_format", srcFmt, "records", stats.Total)
+	return outPath, stats, nil
 }

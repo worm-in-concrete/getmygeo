@@ -320,3 +320,34 @@ func TestEncode_Phase3Options(t *testing.T) {
 		t.Errorf("Exclude = %v", l.Exclude)
 	}
 }
+
+func TestEncode_Phase4FormatOptions(t *testing.T) {
+	cfg := &Config{
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		OutputDirs: []string{"/usr/share/v2ray"},
+		ConfigDirs: []string{"/etc/sing-box"},
+		Lists: []List{
+			{
+				Name:          "dm-list",
+				URL:           "https://example.com/list.txt",
+				Enabled:       true,
+				Type:          "domain",
+				OutType:       "dnsmasq",
+				FormatVersion: 3,
+				FormatTarget:  "address:0.0.0.0",
+			},
+		},
+	}
+
+	got := roundTrip(t, cfg)
+	l := got.FindList("dm-list")
+	if l == nil {
+		t.Fatal("dm-list missing")
+	}
+	if l.OutType != "dnsmasq" || l.FormatVersion != 3 || l.FormatTarget != "address:0.0.0.0" {
+		t.Errorf("unexpected Phase 4 fields: %+v", l)
+	}
+	if want := "/usr/share/v2ray/dm-list.conf"; l.TargetPath(got) != want {
+		t.Errorf("TargetPath = %q, want %q", l.TargetPath(got), want)
+	}
+}

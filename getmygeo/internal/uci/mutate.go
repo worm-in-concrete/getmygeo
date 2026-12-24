@@ -235,7 +235,7 @@ func (c *Config) indexOfGroup(name string) int {
 // Дублирование строк рано или поздно расходится.
 var (
 	ValidListTypes  = []string{"ip", "domain"}
-	ValidOutTypes   = []string{"plain", "dat", "srs"}
+	ValidOutTypes   = []string{"plain", "dat", "srs", "mrs", "json", "dnsmasq", "nftables", "adblock", "mihomo"}
 	ValidSplitModes = []string{"domain", "ip"}
 )
 
@@ -353,6 +353,12 @@ func ValidateList(l *List) error {
 		if _, _, err := canonical.ParseLine(line); err != nil {
 			return fmt.Errorf("invalid exclude rule %q: %w", line, err)
 		}
+	}
+	if l.FormatVersion != 0 && (l.FormatVersion < 1 || l.FormatVersion > 3) {
+		return fmt.Errorf("invalid format_version %d: want 1..3", l.FormatVersion)
+	}
+	if err := validateNoControl("format_target", l.FormatTarget); err != nil {
+		return err
 	}
 	return nil
 }
