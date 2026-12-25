@@ -27,6 +27,12 @@ var V = api.validators;
 function readRoots(outputType) {
     var key = outputType === 'srs' ? 'path_configs_dir' : 'path_output_dir';
     var raw = uci.get('getmygeo', 'limits', key);
+    if (!raw && typeof uci.sections === 'function') {
+        var secs = uci.sections('getmygeo', 'sandbox') || [];
+        if (secs.length > 0) {
+            raw = secs[0][key];
+        }
+    }
     return String(raw || '')
         .split(',')
         .map(function (s) { return s.trim(); })
@@ -86,11 +92,17 @@ function buildSections(src) {
                     name: 'output_type',
                     label: _('Output format'),
                     kind: 'select',
-                    value: src.output_type,
+                    value: src.output_type || 'dat',
                     options: [
                         { value: 'dat', label: 'V2Ray .dat' },
                         { value: 'plain', label: _('Plain text') },
                         { value: 'srs', label: 'Sing-Box .srs' },
+                        { value: 'mrs', label: 'Mihomo .mrs' },
+                        { value: 'json', label: 'Sing-Box .json' },
+                        { value: 'dnsmasq', label: 'dnsmasq' },
+                        { value: 'nftables', label: 'nftables' },
+                        { value: 'adblock', label: 'AdBlock' },
+                        { value: 'mihomo', label: 'Mihomo text' },
                     ],
                     span: 2,
                 },
@@ -102,7 +114,7 @@ function buildSections(src) {
                     name: 'interval',
                     label: _('Interval (min)'),
                     kind: 'text',
-                    value: src.interval,
+                    value: src.interval > 0 ? src.interval : '',
                     placeholder: _('Empty for global default'),
                 },
                 {

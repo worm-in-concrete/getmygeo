@@ -13,7 +13,17 @@ export const TAG_RE = /^[a-zA-Z0-9._-]{0,64}$/;
 export const AT_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export const TYPES = ['ip', 'domain'];
-export const OUTPUT_TYPES = ['plain', 'dat', 'srs'];
+export const OUTPUT_TYPES = [
+    'plain',
+    'dat',
+    'srs',
+    'mrs',
+    'json',
+    'dnsmasq',
+    'nftables',
+    'adblock',
+    'mihomo',
+];
 
 export function validateName(v) {
     if (!v) return 'required';

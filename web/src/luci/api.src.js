@@ -21,6 +21,7 @@ import * as log from '../core/log.js';
 import { renderPage as renderListsPage } from '../ui/lists.js';
 import { createApp } from '../ui/boot.js';
 import * as validators from '../core/list-validators.js';
+import { planGroupOps } from '../core/groups.js';
 
 // Коды ubus, которые rpc.declare возвращает как число вместо
 // нормального ответа.
@@ -50,14 +51,19 @@ function normalizeCall(promise, tag) {
             throw err;
         }
         if (res === null || res === undefined) {
-            var err = new Error('empty response');
-            err.tag = tag;
-            throw err;
+            var emptyErr = new Error('empty response');
+            emptyErr.tag = tag;
+            throw emptyErr;
         }
         return res;
     }, function (err) {
-        if (!err.tag) err.tag = tag;
-        throw err;
+        if (err && typeof err === 'object') {
+            if (!err.tag) err.tag = tag;
+            throw err;
+        }
+        var wrapped = new Error(String(err));
+        wrapped.tag = tag;
+        throw wrapped;
     });
 }
 
@@ -147,7 +153,7 @@ export default function make(rpc, baseclass) {
     var api = {
         call: function (tag, payload) {
             var p = normalizePayload(payload, tag);
-            var keys = Object.keys(p);
+            var keys = Object.keys(p).sort();
             var fn = declare(tag, keys);
             var args = keys.map(function (k) { return p[k]; });
             log.debug('api: call', tag, fmtPayload(p));
@@ -192,6 +198,7 @@ export default function make(rpc, baseclass) {
         },
 
         validators: validators,
+        planGroupOps: planGroupOps,
 
         ui: {
             renderListsPage: renderListsPage,

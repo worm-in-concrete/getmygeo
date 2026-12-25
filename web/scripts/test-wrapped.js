@@ -103,6 +103,16 @@ try {
     process.exit(1);
 }
 
+if (typeof instance.planGroupOps !== 'function') {
+    console.error('instance.planGroupOps is not a function');
+    process.exit(1);
+}
+if (!instance.validators || !Array.isArray(instance.validators.OUTPUT_TYPES) ||
+    instance.validators.OUTPUT_TYPES.indexOf('mrs') < 0) {
+    console.error('instance.validators.OUTPUT_TYPES missing newer formats');
+    process.exit(1);
+}
+
 console.log('ok: dist/api.js has the LuCI shape');
 console.log('  factory returned: function (class)');
 console.log('  instance keys:', Object.keys(instance));

@@ -1,6 +1,7 @@
 'use strict';
 'require view';
 'require uci';
+'require ui';
 'require getmygeo.api as api';
 
 function ensureStylesheet() {
@@ -34,14 +35,15 @@ return view.extend({
 
     load: function () {
         ensureStylesheet();
-        api.log.setLevel('debug');
+        if (window.location.search.indexOf('gmg_debug=1') >= 0) {
+            api.log.setLevel('debug');
+        }
 
         return Promise.all([
             uci.load('getmygeo').catch(function () { return {}; }),
             api.call('list.all', {}),
             L.require('getmygeo.modal-list'),
             L.require('getmygeo.modal-groups'),
-            api.call('group.all', {}).catch(function () { return null; }),
         ]);
     },
 
@@ -49,11 +51,6 @@ return view.extend({
         var resp = results[1];
         var listModal = results[2];
         var groupsModal = results[3];
-        var groupsResp = results[4];
-        var groups = (groupsResp && groupsResp.ok === true &&
-            groupsResp.data && Array.isArray(groupsResp.data.groups))
-            ? groupsResp.data.groups
-            : readGroups();
 
         var root = api.ui.renderListsPage(resp);
 
@@ -95,14 +92,34 @@ return view.extend({
                         });
                     })
                     .catch(function (err) {
-                        alert('Cannot load list: ' + (err.message || err));
+                        ui.addNotification(null, E('p',
+                            _('Cannot load list: ') + ((err && err.message) || err)
+                        ), 'error');
                     });
             },
 
             onEditGroups: function () {
-                var lists = (resp && resp.data && resp.data.lists) || [];
-                groupsModal.open(lists, groups, {
-                    onChanged: reload,
+                Promise.all([
+                    api.call('list.all', {}),
+                    api.call('group.all', {}).catch(function () { return null; }),
+                ]).then(function (fresh) {
+                    var freshListsResp = fresh[0];
+                    var freshGroupsResp = fresh[1];
+                    if (!freshListsResp || freshListsResp.ok !== true) {
+                        throw new Error((freshListsResp && freshListsResp.error) || 'cannot load lists');
+                    }
+                    var freshLists = (freshListsResp.data && freshListsResp.data.lists) || [];
+                    var freshGroups = (freshGroupsResp && freshGroupsResp.ok === true &&
+                        freshGroupsResp.data && Array.isArray(freshGroupsResp.data.groups))
+                        ? freshGroupsResp.data.groups
+                        : readGroups();
+                    groupsModal.open(freshLists, freshGroups, {
+                        onChanged: reload,
+                    });
+                }).catch(function (err) {
+                    ui.addNotification(null, E('p',
+                        _('Cannot load groups: ') + ((err && err.message) || err)
+                    ), 'error');
                 });
             },
         });

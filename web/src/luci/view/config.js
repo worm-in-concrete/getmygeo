@@ -16,9 +16,9 @@ function ensureStylesheet() {
 return view.extend({
     load: function () {
         ensureStylesheet();
-        // Включаем debug один раз. Всё, что ядро пишет в
-        // консоль, теперь видно.
-        api.log.setLevel('debug');
+        if (window.location.search.indexOf('gmg_debug=1') >= 0) {
+            api.log.setLevel('debug');
+        }
 
         return api.call('meta.version', {}).then(function (resp) {
             return { ok: true, resp: resp };
@@ -42,8 +42,8 @@ return view.extend({
                          'color:#f87171;',
             }, [
                 E('b', {}, 'RPC failed: '),
-                state.err.message,
-                state.err.tag
+                (state.err && state.err.message) || String(state.err),
+                state.err && state.err.tag
                     ? E('span', {
                         'style': 'opacity:.6;margin-left:8px;',
                     }, '(' + state.err.tag + ')')
