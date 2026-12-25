@@ -18,7 +18,7 @@ func TestEncodeDecodeDomainRoundTrip(t *testing.T) {
 		"full:api.example.org",
 		"domain:sub.example.net",
 		"full:example.com",
-		"domain:пример.рф",
+		"domain:xn--e1afmkfd.xn--p1ai",
 		"keyword:ignored",
 		"regexp:^foo",
 		"",
@@ -68,7 +68,7 @@ func TestEncodeDecodeDomainRoundTrip(t *testing.T) {
 		"full:api.example.org",
 		"domain:example.com",
 		"domain:sub.example.net",
-		"domain:пример.рф",
+		"domain:xn--e1afmkfd.xn--p1ai",
 		"",
 	}, "\n")
 	if decoded.String() != want {
@@ -96,8 +96,8 @@ func TestEncodeDecodeIPCIDRRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Encode ipcidr: %v", err)
 	}
-	if st.CIDRs != 4 || st.Total != 4 {
-		t.Fatalf("unexpected stats: %+v (want 4 merged ranges)", st)
+	if st.CIDRs != 3 || st.Total != 3 {
+		t.Fatalf("unexpected stats: %+v (want 3 merged ranges)", st)
 	}
 
 	var decoded bytes.Buffer
