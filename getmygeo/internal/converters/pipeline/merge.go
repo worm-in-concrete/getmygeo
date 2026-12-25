@@ -109,7 +109,10 @@ func stageCanonicalPlain(
 			return err
 		})
 	case "mrs":
-		return "", mrs.ErrUnsupported
+		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
+			_, err := mrs.Decode(r, w)
+			return err
+		})
 	case "json":
 		return streamDecodeToSandbox(req.Sandbox, srcPath, outPath, func(r io.Reader, w io.Writer) error {
 			_, err := textfmt.DecodeSingBoxJSON(r, w)
