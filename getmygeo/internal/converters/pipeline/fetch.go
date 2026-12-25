@@ -568,12 +568,25 @@ func sniff(head []byte, rawURL string) string {
 		return "mrs"
 	}
 
+	if len(head) >= 2 && head[0] == 0x1f && head[1] == 0x8b {
+		return "gzip"
+	}
+
+	// Known non-dat binary formats (archives, images, executables).
+	if hasKnownBinaryMagic(head) {
+		return "binary"
+	}
+
 	// Binary detection: any byte in the C0 control range other
 	// than the standard text ones (\t \n \r) means this is not
-	// printable text. Protobuf files fall into this bucket.
+	// printable text. V2Ray GeoIPList/GeoSiteList protobufs always
+	// start with repeated entry = 1 (wire type 2 -> tag byte 0x0a).
 	for _, c := range head {
 		if c < 0x09 || (c > 0x0d && c < 0x20) {
-			return "dat"
+			if len(head) >= 2 && head[0] == 0x0a {
+				return "dat"
+			}
+			return "binary"
 		}
 	}
 
@@ -585,4 +598,20 @@ func sniff(head []byte, rawURL string) string {
 		return "mihomo"
 	}
 	return "plain"
+}
+
+func hasKnownBinaryMagic(head []byte) bool {
+	switch {
+	case len(head) >= 4 && head[0] == 0x50 && head[1] == 0x4b && head[2] == 0x03 && head[3] == 0x04: // ZIP
+		return true
+	case len(head) >= 4 && head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G': // PNG
+		return true
+	case len(head) >= 4 && head[0] == 0x7f && head[1] == 'E' && head[2] == 'L' && head[3] == 'F': // ELF
+		return true
+	case len(head) >= 3 && head[0] == 'B' && head[1] == 'Z' && head[2] == 'h': // bzip2
+		return true
+	case len(head) >= 6 && head[0] == 0xfd && head[1] == '7' && head[2] == 'z' && head[3] == 'X' && head[4] == 'Z' && head[5] == 0x00: // xz
+		return true
+	}
+	return false
 }

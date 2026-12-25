@@ -241,27 +241,3 @@ func emitPanic(ctx context.Context, msg string) {
 		panic(msg)
 	}()
 }
-
-// ─────────────────────────────────────────────────────────────────────────
-//  daemon.hook_trigger
-// ─────────────────────────────────────────────────────────────────────────
-
-func (h *Handlers) hookTrigger(
-	ctx context.Context,
-	caller wireframe.Caller,
-	p HookTriggerPayload,
-) wireframe.Response {
-	if h.app.Orch == nil {
-		return wireframe.NewErrorf("orchestrator not configured")
-	}
-	ht := h.app.Orch.HookTrigger()
-	if ht == nil {
-		return wireframe.NewErrorf("hook trigger not configured")
-	}
-	if err := ht.TriggerHook(ctx, p.List, p.Group, p.Changed); err != nil {
-		logging.L.WarnContext(ctx, "daemon: hook trigger failed",
-			"list", p.List, "group", p.Group, "caller", caller.String(), "err", err)
-		return wireframe.NewError(err)
-	}
-	return wireframe.NewData(HookTriggerResponse{Triggered: p.Changed})
-}

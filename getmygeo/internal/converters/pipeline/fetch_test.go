@@ -510,3 +510,32 @@ func netPortString(port int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestSniffEdgeCases(t *testing.T) {
+	tests := []struct {
+		name string
+		head []byte
+		url  string
+		want string
+	}{
+		{"gzip magic", []byte{0x1f, 0x8b, 0x08, 0x00, 0x00}, "https://example.com/list", "gzip"},
+		{"png magic", []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}, "https://example.com/list", "binary"},
+		{"zip magic", []byte{'P', 'K', 0x03, 0x04, 0x14, 0x00}, "https://example.com/list", "binary"},
+		{"elf magic", []byte{0x7f, 'E', 'L', 'F', 0x02}, "https://example.com/list", "binary"},
+		{"unknown binary", []byte{0x01, 0x02, 0x03, 0x04}, "https://example.com/list", "binary"},
+		{"protobuf dat", []byte{0x0a, 0x04, 0x08, 0x01, 0x12, 0x00}, "https://example.com/list", "dat"},
+		{"srs magic", []byte{'S', 'R', 'S', 0x02, 0x00}, "https://example.com/list", "srs"},
+		{"mrs magic", []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00}, "https://example.com/list", "mrs"},
+		{"adblock header", []byte("[Adblock Plus 2.0]\n||example.com^\n"), "https://example.com/filter.txt", "adblock"},
+		{"mihomo payload", []byte("payload:\n  - '+.example.com'\n"), "https://example.com/rules.txt", "mihomo"},
+		{"plain text", []byte("example.com\n1.1.1.1/32\n"), "https://example.com/list.txt", "plain"},
+		{"explicit dat ext", []byte{0x01, 0x02, 0x03}, "https://example.com/custom.dat", "dat"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sniff(tc.head, tc.url); got != tc.want {
+				t.Fatalf("sniff() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

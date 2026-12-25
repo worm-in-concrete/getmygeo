@@ -134,8 +134,8 @@ func TestAdBlockRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeAdBlock: %v", err)
 	}
-	if st.Total != 2 {
-		t.Fatalf("unexpected stats: %+v", st)
+	if st.Total != 2 || st.SkippedInvalid != 1 {
+		t.Fatalf("unexpected stats: %+v, want Total=2 SkippedInvalid=1", st)
 	}
 	wantCanon := "domain:ads.example.com\ndomain:clean.example.io\n"
 	if decoded.String() != wantCanon {

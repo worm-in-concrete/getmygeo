@@ -134,18 +134,3 @@ type LogPayload struct {
 type LogResponse struct {
 	Emitted []string `json:"emitted"`
 }
-
-// ─── daemon.hook_trigger ─────────────────────────────────────────────────
-
-// HookTriggerPayload notifies the broker that a list changed.
-// Access is restricted to internal callers only.
-type HookTriggerPayload struct {
-	List    string `json:"list" cli:"--list" help:"list name"`
-	Group   string `json:"group,omitempty" cli:"--group" help:"group name"`
-	Changed bool   `json:"changed,omitempty" cli:"--changed" help:"true when content changed"`
-}
-
-// HookTriggerResponse reports that the trigger was forwarded.
-type HookTriggerResponse struct {
-	Triggered bool `json:"triggered"`
-}

@@ -499,3 +499,26 @@ func TestApplyMutation_SandboxAndAdvancedPreservation(t *testing.T) {
 		t.Fatalf("advanced options lost after ApplyMutation: %+v", l)
 	}
 }
+
+func TestConfigSampleLoads(t *testing.T) {
+	samplePath := filepath.Join("..", "..", "openwrt", "config.sample")
+	raw, err := os.ReadFile(samplePath)
+	if err != nil {
+		t.Fatalf("read config.sample: %v", err)
+	}
+	if strings.Contains(string(raw), "\r") {
+		t.Fatalf("openwrt/config.sample must use LF line endings")
+	}
+	cfg, err := Load(samplePath)
+	if err != nil {
+		t.Fatalf("uci.Load(config.sample): %v", err)
+	}
+	if len(cfg.Lists) < 2 {
+		t.Fatalf("expected at least 2 lists in config.sample, got %d", len(cfg.Lists))
+	}
+	for i := range cfg.Lists {
+		if err := ValidateList(&cfg.Lists[i]); err != nil {
+			t.Fatalf("ValidateList(%s): %v", cfg.Lists[i].Name, err)
+		}
+	}
+}
