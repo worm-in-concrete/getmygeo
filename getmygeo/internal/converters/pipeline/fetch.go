@@ -18,6 +18,7 @@ import (
 
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
+	"getmygeo/internal/state"
 	"getmygeo/internal/uci"
 )
 
@@ -122,6 +123,18 @@ func fetchURL(
 	fileName string,
 	allowConditional bool,
 ) (fetchResult, error) {
+	return fetchURLWithValidator(ctx, req, rawURL, wsDir, fileName, allowConditional, nil)
+}
+
+func fetchURLWithValidator(
+	ctx context.Context,
+	req Request,
+	rawURL string,
+	wsDir string,
+	fileName string,
+	allowConditional bool,
+	validator *state.SourceValidator,
+) (fetchResult, error) {
 	list := req.List
 
 	if rawURL == "" {
@@ -135,7 +148,7 @@ func fetchURL(
 		"utls", utlsEnabled,
 	)
 
-	opened, err := openSourceURL(ctx, req, rawURL, allowConditional)
+	opened, err := openSourceURL(ctx, req, rawURL, allowConditional, validator)
 	if err != nil {
 		logging.L.ErrorContext(ctx, "fetch: open failed",
 			"list", list.Name, "url", rawURL, "err", err)
@@ -221,10 +234,10 @@ type openedSource struct {
 
 // openSourceURL opens either an HTTP(S) source (with proxy, headers,
 // conditional caching, and retries) or a sandboxed local file.
-func openSourceURL(ctx context.Context, req Request, rawURL string, allowConditional bool) (openedSource, error) {
+func openSourceURL(ctx context.Context, req Request, rawURL string, allowConditional bool, validator *state.SourceValidator) (openedSource, error) {
 	switch {
 	case strings.HasPrefix(rawURL, "http://"), strings.HasPrefix(rawURL, "https://"):
-		return openHTTPURL(ctx, req, rawURL, allowConditional)
+		return openHTTPURL(ctx, req, rawURL, allowConditional, validator)
 
 	case strings.HasPrefix(rawURL, "file://"):
 		f, err := openSandboxedLocal(req.Sandbox, strings.TrimPrefix(rawURL, "file://"))
@@ -242,7 +255,7 @@ func openSourceURL(ctx context.Context, req Request, rawURL string, allowConditi
 	}
 }
 
-func openHTTPURL(ctx context.Context, req Request, rawURL string, allowConditional bool) (openedSource, error) {
+func openHTTPURL(ctx context.Context, req Request, rawURL string, allowConditional bool, validator *state.SourceValidator) (openedSource, error) {
 	cfg := req.Config
 	list := req.List
 
@@ -284,8 +297,17 @@ func openHTTPURL(ctx context.Context, req Request, rawURL string, allowCondition
 		retries = 0
 	}
 
-	useConditional := allowConditional && !req.Force && req.Meta != nil &&
-		(req.Meta.ETag != "" || req.Meta.LastModified != "") &&
+	var condETag, condLastMod string
+	if validator != nil {
+		condETag = validator.ETag
+		condLastMod = validator.LastModified
+	} else if req.Meta != nil {
+		condETag = req.Meta.ETag
+		condLastMod = req.Meta.LastModified
+	}
+
+	useConditional := allowConditional && !req.Force &&
+		(condETag != "" || condLastMod != "") &&
 		targetExists(req.Sandbox, list, cfg)
 
 	client, err := newHTTPClient(transportConfig{
@@ -326,11 +348,11 @@ func openHTTPURL(ctx context.Context, req Request, rawURL string, allowCondition
 			httpReq.Header.Set(kv[0], kv[1])
 		}
 		if useConditional {
-			if req.Meta.ETag != "" {
-				httpReq.Header.Set("If-None-Match", req.Meta.ETag)
+			if condETag != "" {
+				httpReq.Header.Set("If-None-Match", condETag)
 			}
-			if req.Meta.LastModified != "" {
-				httpReq.Header.Set("If-Modified-Since", req.Meta.LastModified)
+			if condLastMod != "" {
+				httpReq.Header.Set("If-Modified-Since", condLastMod)
 			}
 		}
 
@@ -346,12 +368,12 @@ func openHTTPURL(ctx context.Context, req Request, rawURL string, allowCondition
 
 		if resp.StatusCode == http.StatusNotModified && useConditional {
 			etag := resp.Header.Get("ETag")
-			if etag == "" && req.Meta != nil {
-				etag = req.Meta.ETag
+			if etag == "" {
+				etag = condETag
 			}
 			lastMod := resp.Header.Get("Last-Modified")
-			if lastMod == "" && req.Meta != nil {
-				lastMod = req.Meta.LastModified
+			if lastMod == "" {
+				lastMod = condLastMod
 			}
 			resp.Body.Close()
 			client.CloseIdleConnections()

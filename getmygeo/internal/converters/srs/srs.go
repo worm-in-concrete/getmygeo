@@ -8,15 +8,10 @@
 // Default rule (type 0x00) serializes items until ruleItemFinal (0xFF)
 // followed by a 1-byte invert flag. Supported items:
 //
+//	0x02  domain          (LOUDS succinctSet: exact + suffix rules)
 //	0x03  domain_keyword  (varbin []string)
 //	0x04  domain_regex    (varbin []string)
 //	0x06  ip_cidr         (IPSet v1: u8(1), u64be(count), [varbin(from), varbin(to)]...)
-//
-// Exact/suffix domain rules (ruleItemDomain 0x02) use sagernet/sing's
-// LOUDS succinctSet bitmap format and are not encoded here without an
-// external reference matcher; Encode returns a clear error instructing
-// callers to emit sing-box source JSON (output_type "json") for domain
-// lists instead of producing incompatible binary output.
 package srs
 
 import (
@@ -72,10 +67,12 @@ func Encode(r io.Reader, w io.Writer, version int) (canonical.Stats, error) {
 	}
 
 	var (
-		keywords []string
-		regexps  []string
-		cidrs    []netip.Prefix
-		stats    canonical.Stats
+		fullDomains []string
+		suffixes    []string
+		keywords    []string
+		regexps     []string
+		cidrs       []netip.Prefix
+		stats       canonical.Stats
 	)
 
 	err := canonical.ScanLines(r, func(lineNum int, line string) error {
@@ -87,8 +84,12 @@ func Encode(r io.Reader, w io.Writer, version int) (canonical.Stats, error) {
 			return nil
 		}
 		switch cr.Kind {
-		case canonical.KindDomain, canonical.KindFull:
-			return ErrSuccinctDomainUnsupported
+		case canonical.KindFull:
+			fullDomains = append(fullDomains, cr.Value)
+			stats.Domains++
+		case canonical.KindDomain:
+			suffixes = append(suffixes, cr.Value)
+			stats.Domains++
 		case canonical.KindKeyword:
 			keywords = append(keywords, cr.Value)
 			stats.Domains++
@@ -104,6 +105,14 @@ func Encode(r io.Reader, w io.Writer, version int) (canonical.Stats, error) {
 		return stats, err
 	}
 
+	var matcher *succinctSet
+	if len(fullDomains) > 0 || len(suffixes) > 0 {
+		matcher, err = buildDomainMatcher(fullDomains, suffixes, version == 1)
+		if err != nil {
+			return stats, err
+		}
+	}
+
 	agg := canonical.AggregateCIDRs(cidrs)
 	stats.CIDRs = len(agg)
 	stats.Total = stats.Domains + stats.CIDRs
@@ -117,34 +126,57 @@ func Encode(r io.Reader, w io.Writer, version int) (canonical.Stats, error) {
 	if err != nil {
 		return stats, fmt.Errorf("srs: zlib init: %w", err)
 	}
+	bw := bufio.NewWriterSize(zw, 32*1024)
 
-	var payload bytes.Buffer
 	if stats.Total == 0 {
-		writeUvarint(&payload, 0)
+		if err := writeBufUvarint(bw, 0); err != nil {
+			_ = zw.Close()
+			return stats, err
+		}
 	} else {
-		writeUvarint(&payload, 1)
-		payload.WriteByte(ruleTypeDefault)
+		if err := writeBufUvarint(bw, 1); err != nil {
+			_ = zw.Close()
+			return stats, err
+		}
+		if err := bw.WriteByte(ruleTypeDefault); err != nil {
+			_ = zw.Close()
+			return stats, err
+		}
+		if matcher != nil {
+			if err := bw.WriteByte(ruleItemDomain); err != nil {
+				_ = zw.Close()
+				return stats, err
+			}
+			if err := matcher.writeTo(bw); err != nil {
+				_ = zw.Close()
+				return stats, err
+			}
+		}
 
+		var tail bytes.Buffer
 		if len(keywords) > 0 {
-			payload.WriteByte(ruleItemDomainKeyword)
-			writeStringSlice(&payload, keywords)
+			tail.WriteByte(ruleItemDomainKeyword)
+			writeStringSlice(&tail, keywords)
 		}
 		if len(regexps) > 0 {
-			payload.WriteByte(ruleItemDomainRegex)
-			writeStringSlice(&payload, regexps)
+			tail.WriteByte(ruleItemDomainRegex)
+			writeStringSlice(&tail, regexps)
 		}
 		if len(ranges) > 0 {
-			payload.WriteByte(ruleItemIPCIDR)
-			writeIPSet(&payload, ranges)
+			tail.WriteByte(ruleItemIPCIDR)
+			writeIPSet(&tail, ranges)
 		}
-
-		payload.WriteByte(ruleItemFinal)
-		payload.WriteByte(0) // invert = false
+		tail.WriteByte(ruleItemFinal)
+		tail.WriteByte(0) // invert = false
+		if _, err := bw.Write(tail.Bytes()); err != nil {
+			_ = zw.Close()
+			return stats, fmt.Errorf("srs: zlib write: %w", err)
+		}
 	}
 
-	if _, err := zw.Write(payload.Bytes()); err != nil {
+	if err := bw.Flush(); err != nil {
 		_ = zw.Close()
-		return stats, fmt.Errorf("srs: zlib write: %w", err)
+		return stats, fmt.Errorf("srs: buffer flush: %w", err)
 	}
 	if err := zw.Close(); err != nil {
 		return stats, fmt.Errorf("srs: zlib close: %w", err)
@@ -189,7 +221,7 @@ func EncodeStream(
 		return canonical.Stats{}, fmt.Errorf("srs: unsupported version %d (want 1..3)", version)
 	}
 
-	order := []string{"keyword", "regexp", "cidr"}
+	order := []string{"full", "domain", "keyword", "regexp", "cidr"}
 	writers := make(map[string]*bucketWriter, len(order))
 	closeAll := func(pipeErr error) {
 		for _, key := range order {
@@ -249,8 +281,12 @@ func EncodeStream(
 			val string
 		)
 		switch cr.Kind {
-		case canonical.KindDomain, canonical.KindFull:
-			return ErrSuccinctDomainUnsupported
+		case canonical.KindFull:
+			key, val = "full", cr.Value
+			stats.Domains++
+		case canonical.KindDomain:
+			key, val = "domain", cr.Value
+			stats.Domains++
 		case canonical.KindKeyword:
 			key, val = "keyword", cr.Value
 			stats.Domains++
@@ -336,6 +372,42 @@ func EncodeStream(
 		if err := bw.WriteByte(ruleTypeDefault); err != nil {
 			_ = zw.Close()
 			return stats, err
+		}
+		fullBucket, hasFull := writers["full"]
+		domBucket, hasDom := writers["domain"]
+		if (hasFull && fullBucket.count > 0) || (hasDom && domBucket.count > 0) {
+			var fullList, domList []string
+			if hasFull && fullBucket.count > 0 {
+				var lerr error
+				fullList, lerr = readBucketLines(sb, fullBucket.path)
+				if lerr != nil {
+					_ = zw.Close()
+					return stats, lerr
+				}
+			}
+			if hasDom && domBucket.count > 0 {
+				var lerr error
+				domList, lerr = readBucketLines(sb, domBucket.path)
+				if lerr != nil {
+					_ = zw.Close()
+					return stats, lerr
+				}
+			}
+			matcher, merr := buildDomainMatcher(fullList, domList, version == 1)
+			fullList = nil
+			domList = nil
+			if merr != nil {
+				_ = zw.Close()
+				return stats, merr
+			}
+			if err := bw.WriteByte(ruleItemDomain); err != nil {
+				_ = zw.Close()
+				return stats, err
+			}
+			if err := matcher.writeTo(bw); err != nil {
+				_ = zw.Close()
+				return stats, err
+			}
 		}
 		if b, ok := writers["keyword"]; ok && b.count > 0 {
 			if err := bw.WriteByte(ruleItemDomainKeyword); err != nil {
@@ -545,6 +617,23 @@ func streamStringBucket(sb *sandbox.Sandbox, path string, count uint64, bw *bufi
 	})
 }
 
+func readBucketLines(sb *sandbox.Sandbox, path string) ([]string, error) {
+	rc, err := sb.Open(sandbox.Tmp, path)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+
+	var out []string
+	err = canonical.ScanLines(rc, func(_ int, line string) error {
+		if line != "" {
+			out = append(out, line)
+		}
+		return nil
+	})
+	return out, err
+}
+
 // Decode reads a sing-box .srs binary stream and writes canonical plain
 // text rules to w. Returns format version and extracted record statistics.
 func Decode(r io.Reader, w io.Writer) (int, canonical.Stats, error) {
@@ -597,7 +686,28 @@ func Decode(r io.Reader, w io.Writer) (int, canonical.Stats, error) {
 			}
 			switch item {
 			case ruleItemDomain:
-				return version, stats, ErrSuccinctDomainUnsupported
+				ss, err := readSuccinctSet(br)
+				if err != nil {
+					return version, stats, err
+				}
+				fullList, suffixList, err := ss.dump()
+				if err != nil {
+					return version, stats, err
+				}
+				for _, d := range fullList {
+					if _, err := bw.WriteString("full:" + d + "\n"); err != nil {
+						return version, stats, err
+					}
+					stats.Domains++
+					stats.Total++
+				}
+				for _, d := range suffixList {
+					if _, err := bw.WriteString("domain:" + d + "\n"); err != nil {
+						return version, stats, err
+					}
+					stats.Domains++
+					stats.Total++
+				}
 			case ruleItemDomainKeyword:
 				if err := streamReadStringSlice(br, bw, "keyword:", &stats); err != nil {
 					return version, stats, err

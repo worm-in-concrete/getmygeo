@@ -341,14 +341,29 @@ func EncodeGeositeFile(sections GeositeSections, outPath string, sb *sandbox.San
 	}
 	sort.Strings(codes)
 
-	var b, site, dom, attr buf
-	var attrKeys []string
+	pr, pw := io.Pipe()
+	type encRes struct {
+		bytes int64
+		err   error
+	}
+	resCh := make(chan encRes, 1)
 
-	for _, code := range codes {
-		site.Reset()
-		site.stringField(1, code)
-
-		for _, r := range sections[code] {
+	go func() {
+		bw := bufio.NewWriterSize(pw, streamBufSize)
+		var (
+			header   buf
+			dom      buf
+			attr     buf
+			entry    buf
+			attrKeys []string
+			written  int64
+		)
+		writeChunk := func(p []byte) error {
+			n, werr := bw.Write(p)
+			written += int64(n)
+			return werr
+		}
+		encodeDomain := func(r Rule) {
 			dom.Reset()
 			dom.enum(1, r.Type)
 			dom.stringField(2, r.Value)
@@ -363,10 +378,9 @@ func EncodeGeositeFile(sections GeositeSections, outPath string, sb *sandbox.San
 				}
 				sort.Strings(attrKeys)
 				for _, key := range attrKeys {
-					val := r.Attrs[key]
 					attr.Reset()
 					attr.stringField(1, key)
-					if val {
+					if r.Attrs[key] {
 						attr.varintField(2, 1)
 					} else {
 						attr.varintField(2, 0)
@@ -374,21 +388,64 @@ func EncodeGeositeFile(sections GeositeSections, outPath string, sb *sandbox.San
 					dom.message(3, attr)
 				}
 			}
-
-			site.message(2, dom)
 		}
-		b.message(1, site)
-	}
 
-	if err := sb.WriteFile(sandbox.Tmp, outPath, b); err != nil {
-		return err
+		for _, code := range codes {
+			rules := sections[code]
+
+			// Pass 1: compute exact encoded GeoSite section length.
+			header.Reset()
+			header.stringField(1, code)
+			secLen := uint64(len(header))
+			for _, r := range rules {
+				encodeDomain(r)
+				secLen += uint64(1 + varintLen(uint64(len(dom))) + len(dom))
+			}
+
+			// Write outer field 1 key + length + country_code.
+			entry.Reset()
+			entry.key(1, 2)
+			entry.varint(secLen)
+			entry = append(entry, header...)
+			if werr := writeChunk(entry); werr != nil {
+				_ = pw.CloseWithError(werr)
+				resCh <- encRes{bytes: written, err: werr}
+				return
+			}
+
+			// Pass 2: stream each Domain sub-message.
+			for _, r := range rules {
+				encodeDomain(r)
+				entry.Reset()
+				entry.message(2, dom)
+				if werr := writeChunk(entry); werr != nil {
+					_ = pw.CloseWithError(werr)
+					resCh <- encRes{bytes: written, err: werr}
+					return
+				}
+			}
+		}
+
+		err := bw.Flush()
+		_ = pw.CloseWithError(err)
+		resCh <- encRes{bytes: written, err: err}
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	er := <-resCh
+	if writeErr != nil {
+		return writeErr
+	}
+	if er.err != nil {
+		return er.err
 	}
 
 	logging.L.Info("dat: geosite encoded",
 		"path", outPath,
 		"sections", len(sections),
 		"rules", total,
-		"bytes", len(b))
+		"bytes", er.bytes)
 	return nil
 }
 

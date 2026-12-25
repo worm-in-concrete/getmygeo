@@ -61,6 +61,7 @@ func EncodeGeoIPStream(
 	r io.Reader,
 	outPath string,
 	tag string,
+	maxTmpBytes int64,
 ) (int, error) {
 	if sb == nil {
 		return 0, fmt.Errorf("dat stream: nil sandbox")
@@ -119,6 +120,12 @@ func EncodeGeoIPStream(
 					entry.message(2, cidrBuf)
 					n, werr := bw.Write(entry)
 					total += int64(n)
+					if maxTmpBytes > 0 && total > maxTmpBytes {
+						err := fmt.Errorf("dat stream: section temp file exceeds max_tmp_mb (%d bytes)", maxTmpBytes)
+						_ = pw.CloseWithError(err)
+						resCh <- encRes{count: count, bytes: total, err: err}
+						return
+					}
 					if werr != nil {
 						_ = pw.CloseWithError(werr)
 						resCh <- encRes{count: count, bytes: total, err: werr}
@@ -174,6 +181,7 @@ func EncodeGeositeStream(
 	r io.Reader,
 	outPath string,
 	tag string,
+	maxTmpBytes int64,
 ) (int, error) {
 	if sb == nil {
 		return 0, fmt.Errorf("dat stream: nil sandbox")
@@ -245,6 +253,12 @@ func EncodeGeositeStream(
 					entry.message(2, dom)
 					n, werr := bw.Write(entry)
 					total += int64(n)
+					if maxTmpBytes > 0 && total > maxTmpBytes {
+						err := fmt.Errorf("dat stream: section temp file exceeds max_tmp_mb (%d bytes)", maxTmpBytes)
+						_ = pw.CloseWithError(err)
+						resCh <- encRes{count: count, bytes: total, err: err}
+						return
+					}
 					if werr != nil {
 						_ = pw.CloseWithError(werr)
 						resCh <- encRes{count: count, bytes: total, err: werr}

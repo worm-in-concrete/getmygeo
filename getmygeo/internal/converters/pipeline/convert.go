@@ -219,12 +219,29 @@ func convertToDat(
 
 	outPath := filepath.Join(wsDir, convertedName)
 
+	maxTmpBytes := int64(req.Config.MaxTmpMB) << 20
+
 	if list.Type == "ip" {
+		if !alreadyProcessed {
+			sortedPath := filepath.Join(wsDir, "geoip-sorted.txt")
+			defer func() { _ = req.Sandbox.Remove(sandbox.Tmp, sortedPath) }()
+			st, serr := processCanonicalFile(req, wsDir, parsePath, sortedPath, canonical.Options{
+				Mode:      canonical.ModeIP,
+				Dedup:     true,
+				Aggregate: list.Aggregate,
+			})
+			if serr != nil {
+				return "", stats, fmt.Errorf("convert: geoip sort/dedup: %w", serr)
+			}
+			parsePath = sortedPath
+			stats = st
+			hasStats = true
+		}
 		rc, oerr := req.Sandbox.Open(sandbox.Tmp, parsePath)
 		if oerr != nil {
 			return "", stats, fmt.Errorf("convert: open geoip source: %w", oerr)
 		}
-		count, err := dat.EncodeGeoIPStream(req.Sandbox, wsDir, rc, outPath, tag)
+		count, err := dat.EncodeGeoIPStream(req.Sandbox, wsDir, rc, outPath, tag, maxTmpBytes)
 		_ = rc.Close()
 		if err != nil {
 			return "", stats, fmt.Errorf("convert: encode geoip: %w", err)
@@ -242,11 +259,25 @@ func convertToDat(
 		return "", stats, fmt.Errorf("convert: scan geosite directives: %w", err)
 	}
 	if !hasDir {
+		if !alreadyProcessed {
+			sortedPath := filepath.Join(wsDir, "geosite-sorted.txt")
+			defer func() { _ = req.Sandbox.Remove(sandbox.Tmp, sortedPath) }()
+			st, serr := processCanonicalFile(req, wsDir, parsePath, sortedPath, canonical.Options{
+				Mode:  canonical.ModeDomain,
+				Dedup: true,
+			})
+			if serr != nil {
+				return "", stats, fmt.Errorf("convert: geosite sort/dedup: %w", serr)
+			}
+			parsePath = sortedPath
+			stats = st
+			hasStats = true
+		}
 		rc, oerr := req.Sandbox.Open(sandbox.Tmp, parsePath)
 		if oerr != nil {
 			return "", stats, fmt.Errorf("convert: open geosite source: %w", oerr)
 		}
-		count, err := dat.EncodeGeositeStream(req.Sandbox, wsDir, rc, outPath, tag)
+		count, err := dat.EncodeGeositeStream(req.Sandbox, wsDir, rc, outPath, tag, maxTmpBytes)
 		_ = rc.Close()
 		if err != nil {
 			return "", stats, fmt.Errorf("convert: encode geosite: %w", err)

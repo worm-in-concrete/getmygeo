@@ -1,8 +1,8 @@
 package srs
 
 import (
+	"bufio"
 	"bytes"
-	"errors"
 	"strings"
 	"testing"
 
@@ -54,10 +54,57 @@ func TestEncodeDecodeIPAndKeywordRegex(t *testing.T) {
 	}
 }
 
-func TestEncodeRejectsSuccinctDomains(t *testing.T) {
-	_, err := Encode(strings.NewReader("domain:example.com\n"), &bytes.Buffer{}, 2)
-	if !errors.Is(err, ErrSuccinctDomainUnsupported) {
-		t.Fatalf("expected ErrSuccinctDomainUnsupported, got %v", err)
+func TestEncodeDecodeSuccinctDomainsV1AndV2(t *testing.T) {
+	input := strings.Join([]string{
+		"full:api.example.com",
+		"domain:example.org",
+		"domain:sub.example.net",
+		"keyword:track",
+		`regexp:^cdn[0-9]+\.example\.io$`,
+		"10.0.0.0/24",
+	}, "\n") + "\n"
+
+	want := strings.Join([]string{
+		"full:api.example.com",
+		"domain:example.org",
+		"domain:sub.example.net",
+		"keyword:track",
+		`regexp:^cdn[0-9]+\.example\.io$`,
+		"cidr:10.0.0.0/24",
+	}, "\n") + "\n"
+
+	for _, ver := range []int{1, 2} {
+		var bin bytes.Buffer
+		st, err := Encode(strings.NewReader(input), &bin, ver)
+		if err != nil {
+			t.Fatalf("Encode v%d: %v", ver, err)
+		}
+		if st.Domains != 5 || st.CIDRs != 1 || st.Total != 6 {
+			t.Fatalf("v%d encode stats = %+v", ver, st)
+		}
+
+		var out bytes.Buffer
+		gotVer, dst, err := Decode(&bin, &out)
+		if err != nil {
+			t.Fatalf("Decode v%d: %v", ver, err)
+		}
+		if gotVer != ver {
+			t.Fatalf("version = %d, want %d", gotVer, ver)
+		}
+		if out.String() != want {
+			t.Fatalf("v%d decoded:\n%s\nwant:\n%s", ver, out.String(), want)
+		}
+		if dst.Domains != 5 || dst.CIDRs != 1 || dst.Total != 6 {
+			t.Fatalf("v%d decode stats = %+v", ver, dst)
+		}
+	}
+}
+
+func TestReadSuccinctSetMalformed(t *testing.T) {
+	// version=0, leaves=[], labelBitmap=[0b11], labels=[1] (invalid counts)
+	bad := []byte{0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 3, 1, 'a'}
+	if _, err := readSuccinctSet(bufio.NewReader(bytes.NewReader(bad))); err == nil {
+		t.Fatal("expected error for malformed succinctSet")
 	}
 }
 
@@ -68,7 +115,7 @@ func TestDecodeRejectsBadMagic(t *testing.T) {
 	}
 }
 
-func TestEncodeStreamRoundTripAndRejectDomain(t *testing.T) {
+func TestEncodeStreamRoundTripFullFormat(t *testing.T) {
 	dir := t.TempDir()
 	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
 	if err != nil {
@@ -77,11 +124,13 @@ func TestEncodeStreamRoundTripAndRejectDomain(t *testing.T) {
 	defer sb.Close()
 
 	input := strings.Join([]string{
+		"full:api.example.com",
+		"domain:example.org",
 		"keyword:tracker",
 		`regexp:^ad\..*\.com$`,
 		"10.0.1.0/24",
 		"10.0.0.0/24",
-		"10.0.2.0/25", // adjacent to 10.0.0.0/23 -> coalesces to single range [10.0.0.0..10.0.2.127]
+		"10.0.2.0/25",
 		"2001:db8:8000::/33",
 		"2001:db8::/33",
 	}, "\n") + "\n"
@@ -91,7 +140,7 @@ func TestEncodeStreamRoundTripAndRejectDomain(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EncodeStream: %v", err)
 	}
-	if st.Domains != 2 || st.CIDRs != 3 || st.Total != 5 {
+	if st.Domains != 4 || st.CIDRs != 3 || st.Total != 7 {
 		t.Fatalf("unexpected encode stats: %+v", st)
 	}
 
@@ -104,6 +153,8 @@ func TestEncodeStreamRoundTripAndRejectDomain(t *testing.T) {
 		t.Fatalf("version = %d, want 2", ver)
 	}
 	want := strings.Join([]string{
+		"full:api.example.com",
+		"domain:example.org",
 		"keyword:tracker",
 		`regexp:^ad\..*\.com$`,
 		"cidr:10.0.0.0/23",
@@ -113,12 +164,7 @@ func TestEncodeStreamRoundTripAndRejectDomain(t *testing.T) {
 	if out.String() != want {
 		t.Fatalf("decoded:\n%s\nwant:\n%s", out.String(), want)
 	}
-	if dst.Domains != 2 || dst.CIDRs != 3 || dst.Total != 5 {
+	if dst.Domains != 4 || dst.CIDRs != 3 || dst.Total != 7 {
 		t.Fatalf("unexpected decode stats: %+v", dst)
-	}
-
-	_, err = EncodeStream(sb, dir, strings.NewReader("domain:example.com\n"), &bytes.Buffer{}, 2, nil, 256, 0)
-	if !errors.Is(err, ErrSuccinctDomainUnsupported) {
-		t.Fatalf("expected ErrSuccinctDomainUnsupported, got %v", err)
 	}
 }

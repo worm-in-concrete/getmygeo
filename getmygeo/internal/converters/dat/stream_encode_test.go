@@ -26,7 +26,7 @@ func TestEncodeGeoIPStreamRoundTrip(t *testing.T) {
 	}, "\n") + "\n"
 
 	outPath := filepath.Join(dir, "geoip-stream.dat")
-	count, err := EncodeGeoIPStream(sb, dir, strings.NewReader(input), outPath, "ru")
+	count, err := EncodeGeoIPStream(sb, dir, strings.NewReader(input), outPath, "ru", 0)
 	if err != nil {
 		t.Fatalf("EncodeGeoIPStream: %v", err)
 	}
@@ -62,8 +62,11 @@ func TestEncodeGeoIPStreamRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\ngot:\n%s\nwant:\n%s", got.String(), want)
 	}
 
-	if _, err := EncodeGeoIPStream(sb, dir, strings.NewReader("# only comment\n"), outPath, "ru"); err == nil {
+	if _, err := EncodeGeoIPStream(sb, dir, strings.NewReader("# only comment\n"), outPath, "ru", 0); err == nil {
 		t.Fatal("expected error for empty geoip input")
+	}
+	if _, err := EncodeGeoIPStream(sb, dir, strings.NewReader(input), outPath, "ru", 8); err == nil {
+		t.Fatal("expected max_tmp_mb error for tiny limit")
 	}
 }
 
@@ -109,7 +112,7 @@ func TestEncodeGeositeStreamRoundTripAndDirectives(t *testing.T) {
 	}
 
 	outPath := filepath.Join(dir, "geosite-stream.dat")
-	count, err := EncodeGeositeStream(sb, dir, strings.NewReader(plainInput), outPath, "custom")
+	count, err := EncodeGeositeStream(sb, dir, strings.NewReader(plainInput), outPath, "custom", 0)
 	if err != nil {
 		t.Fatalf("EncodeGeositeStream: %v", err)
 	}
