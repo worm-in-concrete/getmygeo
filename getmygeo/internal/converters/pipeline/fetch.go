@@ -564,6 +564,9 @@ func sniff(head []byte, rawURL string) string {
 	if len(head) >= 4 && head[0] == 'S' && head[1] == 'R' && head[2] == 'S' && head[3] >= 1 && head[3] <= 4 {
 		return "srs"
 	}
+	if len(head) >= 4 && head[0] == 0x28 && head[1] == 0xb5 && head[2] == 0x2f && head[3] == 0xfd {
+		return "mrs"
+	}
 
 	// Binary detection: any byte in the C0 control range other
 	// than the standard text ones (\t \n \r) means this is not

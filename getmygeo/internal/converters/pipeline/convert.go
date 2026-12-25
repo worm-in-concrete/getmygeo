@@ -55,11 +55,9 @@ func convert(
 	case "plain":
 		outPath, stats, err := convertToPlain(ctx, req, srcPath, srcFmt, wsDir, alreadyProcessed)
 		return outPath, stats, err == nil, err
-	case "srs", "json", "dnsmasq", "nftables", "adblock", "mihomo":
+	case "srs", "mrs", "json", "dnsmasq", "nftables", "adblock", "mihomo":
 		outPath, stats, err := convertViaCanonical(ctx, req, srcPath, srcFmt, wsDir, outType, alreadyProcessed)
 		return outPath, stats, err == nil, err
-	case "mrs":
-		return "", canonical.Stats{}, false, mrs.ErrUnsupported
 	default:
 		return "", canonical.Stats{}, false, fmt.Errorf("convert: unknown output_type %q", outType)
 	}
@@ -170,6 +168,12 @@ func encodeFromCanonical(req Request, wsDir, canonPath, outPath, outType string,
 		switch outType {
 		case "srs":
 			st, err = srs.EncodeStream(req.Sandbox, wsDir, rc, pw, req.List.FormatVersion, req.Budget, chunkMemBytes, maxTmpBytes)
+		case "mrs":
+			behavior := req.List.FormatTarget
+			if behavior == "" && req.List.Type == "ip" {
+				behavior = "ipcidr"
+			}
+			st, err = mrs.Encode(rc, pw, behavior)
 		case "json":
 			st, err = textfmt.EncodeSingBoxJSONStream(req.Sandbox, wsDir, rc, pw, req.List.FormatVersion)
 		case "dnsmasq":

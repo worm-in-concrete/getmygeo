@@ -162,8 +162,8 @@ func TestProcess_Phase4FormatConversions(t *testing.T) {
 		t.Fatalf("srs->plain output = %q", string(backBytes))
 	}
 
-	// mrs returns explicit stub error.
-	_, err = Process(context.Background(), Request{
+	// plain IP -> binary .mrs -> plain
+	resMRS, err := Process(context.Background(), Request{
 		List: &uci.List{
 			Name:    "ips-mrs",
 			Enabled: true,
@@ -175,7 +175,83 @@ func TestProcess_Phase4FormatConversions(t *testing.T) {
 		Sandbox: sb,
 		Scratch: sc,
 	})
+	if err != nil {
+		t.Fatalf("plain->mrs (ip): %v", err)
+	}
+	if resMRS.RecordCount != 2 {
+		t.Fatalf("mrs ip RecordCount = %d, want 2 (merged)", resMRS.RecordCount)
+	}
+	resMRSBack, err := Process(context.Background(), Request{
+		List: &uci.List{
+			Name:    "ips-mrs-back",
+			Enabled: true,
+			URL:     "file://" + resMRS.TargetPath,
+			Type:    "ip",
+			OutType: "plain",
+		},
+		Config:  cfg,
+		Sandbox: sb,
+		Scratch: sc,
+	})
+	if err != nil {
+		t.Fatalf("mrs->plain (ip): %v", err)
+	}
+	mrsBackBytes, _ := sb.ReadFile(sandbox.Output, resMRSBack.TargetPath)
+	if string(mrsBackBytes) != "cidr:10.0.0.0/23\ncidr:192.0.2.1/32\n" {
+		t.Fatalf("mrs->plain ip output = %q", string(mrsBackBytes))
+	}
+
+	// plain domain -> binary .mrs -> plain
+	resMRSDom, err := Process(context.Background(), Request{
+		List: &uci.List{
+			Name:    "dom-mrs",
+			Enabled: true,
+			URL:     srv.URL + "/domains.txt",
+			Type:    "domain",
+			OutType: "mrs",
+		},
+		Config:  cfg,
+		Sandbox: sb,
+		Scratch: sc,
+	})
+	if err != nil {
+		t.Fatalf("plain->mrs (domain): %v", err)
+	}
+	resMRSDomBack, err := Process(context.Background(), Request{
+		List: &uci.List{
+			Name:    "dom-mrs-back",
+			Enabled: true,
+			URL:     "file://" + resMRSDom.TargetPath,
+			Type:    "domain",
+			OutType: "plain",
+		},
+		Config:  cfg,
+		Sandbox: sb,
+		Scratch: sc,
+	})
+	if err != nil {
+		t.Fatalf("mrs->plain (domain): %v", err)
+	}
+	mrsDomBackBytes, _ := sb.ReadFile(sandbox.Output, resMRSDomBack.TargetPath)
+	if string(mrsDomBackBytes) != "full:api.example.org\ndomain:example.com\n" {
+		t.Fatalf("mrs->plain domain output = %q", string(mrsDomBackBytes))
+	}
+
+	// classical behavior is explicitly unsupported by .mrs
+	_, err = Process(context.Background(), Request{
+		List: &uci.List{
+			Name:         "cls-mrs",
+			Enabled:      true,
+			URL:          srv.URL + "/domains.txt",
+			Type:         "domain",
+			OutType:      "mrs",
+			FormatTarget: "classical",
+		},
+		Config:  cfg,
+		Sandbox: sb,
+		Scratch: sc,
+	})
 	if !errors.Is(err, mrs.ErrUnsupported) {
-		t.Fatalf("expected mrs.ErrUnsupported, got %v", err)
+		t.Fatalf("expected mrs.ErrUnsupported for classical, got %v", err)
 	}
 }
