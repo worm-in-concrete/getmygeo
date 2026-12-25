@@ -90,7 +90,7 @@ func prepareCanonical(
 			return "", canonical.Stats{}, false, fmt.Errorf("convert: %w", err)
 		}
 		filteredPath := filepath.Join(wsDir, "filtered.txt")
-		st, err := processCanonicalFile(req.Sandbox, parsePath, filteredPath, opts)
+		st, err := processCanonicalFile(req, wsDir, parsePath, filteredPath, opts)
 		if err != nil {
 			return "", st, false, fmt.Errorf("convert: canonical process: %w", err)
 		}
@@ -117,7 +117,7 @@ func convertViaCanonical(
 	}
 
 	outPath := filepath.Join(wsDir, convertedName)
-	stats, err := encodeFromCanonical(req, canonPath, outPath, outType)
+	stats, err := encodeFromCanonical(req, wsDir, canonPath, outPath, outType, alreadyProcessed)
 	if err != nil {
 		return "", stats, fmt.Errorf("convert: %s: %w", outType, err)
 	}
@@ -130,7 +130,25 @@ func convertViaCanonical(
 	return outPath, stats, nil
 }
 
-func encodeFromCanonical(req Request, canonPath, outPath, outType string) (canonical.Stats, error) {
+func encodeFromCanonical(req Request, wsDir, canonPath, outPath, outType string, alreadyProcessed bool) (canonical.Stats, error) {
+	chunkMemBytes := int64(req.Config.ChunkMemMB) << 20
+	maxTmpBytes := int64(req.Config.MaxTmpMB) << 20
+
+	// nftables streams <name>_v4 then <name>_v6 in O(1) RAM when fed
+	// sorted and aggregated CIDRs.
+	if outType == "nftables" && (!alreadyProcessed || !req.List.Aggregate) {
+		sortedPath := filepath.Join(wsDir, "nft-sorted.txt")
+		defer func() { _ = req.Sandbox.Remove(sandbox.Tmp, sortedPath) }()
+		if _, err := processCanonicalFile(req, wsDir, canonPath, sortedPath, canonical.Options{
+			Mode:      canonical.ModeIP,
+			Aggregate: true,
+			SkipBad:   true,
+		}); err != nil {
+			return canonical.Stats{}, err
+		}
+		canonPath = sortedPath
+	}
+
 	rc, err := req.Sandbox.Open(sandbox.Tmp, canonPath)
 	if err != nil {
 		return canonical.Stats{}, err
@@ -151,13 +169,13 @@ func encodeFromCanonical(req Request, canonPath, outPath, outType string) (canon
 		)
 		switch outType {
 		case "srs":
-			st, err = srs.Encode(rc, pw, req.List.FormatVersion)
+			st, err = srs.EncodeStream(req.Sandbox, wsDir, rc, pw, req.List.FormatVersion, req.Budget, chunkMemBytes, maxTmpBytes)
 		case "json":
-			st, err = textfmt.EncodeSingBoxJSON(rc, pw, req.List.FormatVersion)
+			st, err = textfmt.EncodeSingBoxJSONStream(req.Sandbox, wsDir, rc, pw, req.List.FormatVersion)
 		case "dnsmasq":
 			st, err = textfmt.EncodeDnsmasq(rc, pw, textfmt.ParseDnsmasqTarget(req.List.FormatTarget))
 		case "nftables":
-			st, err = textfmt.EncodeNftables(rc, pw, req.List.FormatTarget)
+			st, err = textfmt.EncodeNftablesFromSorted(rc, pw, req.List.FormatTarget)
 		case "adblock":
 			st, err = textfmt.EncodeAdBlock(rc, pw)
 		case "mihomo":
@@ -202,21 +220,41 @@ func convertToDat(
 	outPath := filepath.Join(wsDir, convertedName)
 
 	if list.Type == "ip" {
-		sections, err := dat.ParseGeoIPText(req.Sandbox, sandbox.Tmp, parsePath, tag)
+		rc, oerr := req.Sandbox.Open(sandbox.Tmp, parsePath)
+		if oerr != nil {
+			return "", stats, fmt.Errorf("convert: open geoip source: %w", oerr)
+		}
+		count, err := dat.EncodeGeoIPStream(req.Sandbox, wsDir, rc, outPath, tag)
+		_ = rc.Close()
 		if err != nil {
-			return "", stats, fmt.Errorf("convert: parse geoip: %w", err)
-		}
-		if len(sections) == 0 {
-			return "", stats, fmt.Errorf("convert: parse geoip: no entries for list %q", list.Name)
-		}
-		if !hasStats {
-			count := len(sections[strings.ToUpper(tag)])
-			stats = canonical.Stats{Total: count, CIDRs: count}
-		}
-		if err := dat.EncodeGeoIPFile(sections, outPath, req.Sandbox); err != nil {
 			return "", stats, fmt.Errorf("convert: encode geoip: %w", err)
 		}
+		if !hasStats {
+			stats = canonical.Stats{Total: count, CIDRs: count}
+		}
 		logging.L.InfoContext(ctx, "convert: geoip encoded",
+			"list", list.Name, "tag", tag, "records", stats.Total)
+		return outPath, stats, nil
+	}
+
+	hasDir, err := dat.HasGeositeDirectives(req.Sandbox, sandbox.Tmp, parsePath)
+	if err != nil {
+		return "", stats, fmt.Errorf("convert: scan geosite directives: %w", err)
+	}
+	if !hasDir {
+		rc, oerr := req.Sandbox.Open(sandbox.Tmp, parsePath)
+		if oerr != nil {
+			return "", stats, fmt.Errorf("convert: open geosite source: %w", oerr)
+		}
+		count, err := dat.EncodeGeositeStream(req.Sandbox, wsDir, rc, outPath, tag)
+		_ = rc.Close()
+		if err != nil {
+			return "", stats, fmt.Errorf("convert: encode geosite: %w", err)
+		}
+		if !hasStats {
+			stats = canonical.Stats{Total: count, Domains: count}
+		}
+		logging.L.InfoContext(ctx, "convert: geosite encoded",
 			"list", list.Name, "tag", tag, "records", stats.Total)
 		return outPath, stats, nil
 	}
@@ -257,7 +295,7 @@ func convertToPlain(
 		if err != nil {
 			return "", canonical.Stats{}, fmt.Errorf("convert: %w", err)
 		}
-		stats, err := processCanonicalFile(req.Sandbox, srcPath, outPath, opts)
+		stats, err := processCanonicalFile(req, wsDir, srcPath, outPath, opts)
 		if err != nil {
 			return "", stats, fmt.Errorf("convert: canonical process: %w", err)
 		}
@@ -304,7 +342,7 @@ func convertToPlain(
 	if err != nil {
 		return "", canonical.Stats{}, fmt.Errorf("convert: %w", err)
 	}
-	stats, err := processCanonicalFile(req.Sandbox, stagePath, outPath, opts)
+	stats, err := processCanonicalFile(req, wsDir, stagePath, outPath, opts)
 	if err != nil {
 		return "", stats, fmt.Errorf("convert: canonical process: %w", err)
 	}

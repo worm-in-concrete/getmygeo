@@ -15,7 +15,7 @@ func EncodeAdBlock(r io.Reader, w io.Writer) (canonical.Stats, error) {
 	bw := bufio.NewWriterSize(w, 32*1024)
 	var stats canonical.Stats
 
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		cr, ok, err := canonical.ParseLine(line)
 		if err != nil {
 			return fmt.Errorf("adblock line %d: %w", lineNum, err)
@@ -55,7 +55,7 @@ func DecodeAdBlock(r io.Reader, w io.Writer) (canonical.Stats, error) {
 	bw := bufio.NewWriterSize(w, 32*1024)
 	var stats canonical.Stats
 
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		line = strings.TrimSpace(line)
 		if line == "" ||
 			strings.HasPrefix(line, "!") ||

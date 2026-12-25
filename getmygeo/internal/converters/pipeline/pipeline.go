@@ -71,6 +71,7 @@ type Request struct {
 	Config   *uci.Config
 	Sandbox  *sandbox.Sandbox
 	Scratch  Scratch
+	Budget   *canonical.MemoryBudget
 	Force    bool
 	Meta     *state.Entry
 	Progress ProgressFunc

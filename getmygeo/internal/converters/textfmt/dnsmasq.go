@@ -71,7 +71,7 @@ func EncodeDnsmasq(r io.Reader, w io.Writer, opts DnsmasqOptions) (canonical.Sta
 	bw := bufio.NewWriterSize(w, 32*1024)
 	var stats canonical.Stats
 
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		cr, ok, err := canonical.ParseLine(line)
 		if err != nil {
 			return fmt.Errorf("dnsmasq line %d: %w", lineNum, err)
@@ -122,7 +122,7 @@ func DecodeDnsmasq(r io.Reader, w io.Writer) (canonical.Stats, error) {
 	bw := bufio.NewWriterSize(w, 32*1024)
 	var stats canonical.Stats
 
-	err := scanLines(r, func(lineNum int, line string) error {
+	err := canonical.ScanLines(r, func(lineNum int, line string) error {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			return nil

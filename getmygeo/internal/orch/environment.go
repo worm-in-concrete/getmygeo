@@ -4,6 +4,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"getmygeo/internal/canonical"
 	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/sandbox"
 	"getmygeo/internal/uci"
@@ -34,6 +35,7 @@ type Environment struct {
 	Config  *uci.Config
 	Sandbox *sandbox.Sandbox
 	Scratch pipeline.Scratch
+	Budget  *canonical.MemoryBudget
 
 	refs    atomic.Int64
 	drained chan struct{}
@@ -45,10 +47,15 @@ type Environment struct {
 // and scratch consistent with one another — the usual source is a
 // fresh uci.Load plus a fresh sandbox.New.
 func NewEnvironment(cfg *uci.Config, sb *sandbox.Sandbox, sc pipeline.Scratch) *Environment {
+	var budgetBytes int64
+	if cfg != nil && cfg.ChunkMemMB > 0 {
+		budgetBytes = int64(cfg.ChunkMemMB) << 20
+	}
 	return &Environment{
 		Config:  cfg,
 		Sandbox: sb,
 		Scratch: sc,
+		Budget:  canonical.NewMemoryBudget(budgetBytes),
 		drained: make(chan struct{}),
 	}
 }

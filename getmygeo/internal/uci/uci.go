@@ -45,6 +45,7 @@ const (
 	DefaultMaxDropPct      = 80
 	DefaultHookDebounceSec = 3
 	DefaultDaemonUser      = "getmygeo"
+	DefaultChunkMemMB      = 4
 )
 
 // Config is everything the daemon needs from UCI.
@@ -62,6 +63,8 @@ type Config struct {
 	Retries       int    // transient fetch retries (0 disables retries when explicitly set)
 	MaxDownloadMB int    // max downloaded source size in MiB; 0 means DefaultMaxDownloadMB
 	MaxDropPct    int    // max allowed record-count drop in percent (1..99); 0 means DefaultMaxDropPct
+	ChunkMemMB    int    // shared RAM budget for chunked sorting/editing in MiB; 0 means DefaultChunkMemMB
+	MaxTmpMB      int    // optional temp workspace limit in MiB for external sort (0 = unlimited)
 
 	TmpDirs    []string
 	OutputDirs []string
@@ -139,6 +142,12 @@ func applyDefaults(cfg *Config) {
 	}
 	if cfg.MaxDownloadMB <= 0 {
 		cfg.MaxDownloadMB = DefaultMaxDownloadMB
+	}
+	if cfg.ChunkMemMB <= 0 {
+		cfg.ChunkMemMB = DefaultChunkMemMB
+	}
+	if cfg.MaxTmpMB < 0 {
+		cfg.MaxTmpMB = 0
 	}
 	if cfg.Retries < 0 {
 		cfg.Retries = 0

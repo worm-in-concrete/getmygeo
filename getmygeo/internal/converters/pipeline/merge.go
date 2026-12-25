@@ -297,7 +297,7 @@ func mergeSources(
 	}
 
 	mergedPath = filepath.Join(wsDir, mergedCanonicalName)
-	stats, shaHex, err = streamMergeToSandbox(req.Sandbox, mergedPath, readers, opts)
+	stats, shaHex, err = streamMergeToSandbox(req, wsDir, mergedPath, readers, opts)
 	if err != nil {
 		return "", stats, "", fmt.Errorf("merge: %w", err)
 	}
@@ -314,27 +314,29 @@ func mergeSources(
 	return mergedPath, stats, shaHex, nil
 }
 
-// processCanonicalFile streams srcPath through canonical.ProcessStream
-// into outPath inside sandbox.Tmp without loading the file into RAM
-// (unless Aggregate/Dedup is enabled).
+// processCanonicalFile streams srcPath through canonical.MergeStreams
+// (or canonical.ProcessChunked when Dedup/Aggregate is enabled) into
+// outPath inside sandbox.Tmp with bounded memory.
 func processCanonicalFile(
-	sb *sandbox.Sandbox,
+	req Request,
+	wsDir string,
 	srcPath string,
 	outPath string,
 	opts canonical.Options,
 ) (canonical.Stats, error) {
-	rc, err := sb.Open(sandbox.Tmp, srcPath)
+	rc, err := req.Sandbox.Open(sandbox.Tmp, srcPath)
 	if err != nil {
 		return canonical.Stats{}, err
 	}
 	defer rc.Close()
 
-	stats, _, err := streamMergeToSandbox(sb, outPath, []io.Reader{rc}, opts)
+	stats, _, err := streamMergeToSandbox(req, wsDir, outPath, []io.Reader{rc}, opts)
 	return stats, err
 }
 
 func streamMergeToSandbox(
-	sb *sandbox.Sandbox,
+	req Request,
+	wsDir string,
 	outPath string,
 	readers []io.Reader,
 	opts canonical.Options,
@@ -349,12 +351,33 @@ func streamMergeToSandbox(
 	}
 	resCh := make(chan mergeResult, 1)
 	go func() {
-		st, err := canonical.MergeStreams(readers, pw, opts)
+		var (
+			st  canonical.Stats
+			err error
+		)
+		if opts.Dedup || opts.Aggregate {
+			st, err = canonical.ProcessChunked(readers, pw, canonical.ChunkOptions{
+				Sandbox:       req.Sandbox,
+				WorkDir:       wsDir,
+				Budget:        req.Budget,
+				ChunkMemBytes: int64(req.Config.ChunkMemMB) << 20,
+				MaxTmpBytes:   int64(req.Config.MaxTmpMB) << 20,
+				Mode:          opts.Mode,
+				AttrFilter:    opts.AttrFilter,
+				Include:       opts.Include,
+				Exclude:       opts.Exclude,
+				Dedup:         opts.Dedup,
+				Aggregate:     opts.Aggregate,
+				SkipBad:       opts.SkipBad,
+			})
+		} else {
+			st, err = canonical.MergeStreams(readers, pw, opts)
+		}
 		_ = pw.CloseWithError(err)
 		resCh <- mergeResult{stats: st, err: err}
 	}()
 
-	writeErr := sb.WriteStream(sandbox.Tmp, outPath, tee)
+	writeErr := req.Sandbox.WriteStream(sandbox.Tmp, outPath, tee)
 	_ = pr.Close()
 	mr := <-resCh
 	if writeErr != nil {
