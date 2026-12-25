@@ -58,7 +58,8 @@ func mergeRanges(ranges []ipRange) []ipRange {
 	out := ranges[:1]
 	for _, r := range ranges[1:] {
 		last := &out[len(out)-1]
-		if last.to == allFF16 || bytes.Compare(r.from[:], addOne16(last.to)[:]) <= 0 {
+		next := addOne16(last.to)
+		if last.to == allFF16 || bytes.Compare(r.from[:], next[:]) <= 0 {
 			if bytes.Compare(r.to[:], last.to[:]) > 0 {
 				last.to = r.to
 			}
