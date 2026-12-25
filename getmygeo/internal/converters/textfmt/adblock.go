@@ -84,13 +84,15 @@ func DecodeAdBlock(r io.Reader, w io.Writer) (canonical.Stats, error) {
 			if idx := strings.IndexByte(body, '^'); idx >= 0 {
 				body = body[:idx]
 			}
-			// Ignore rules carrying URL paths or wildcards.
+			// Count rules carrying URL paths or wildcards as skipped.
 			if strings.ContainsAny(body, "/*?") {
+				stats.SkippedInvalid++
 				return nil
 			}
 			candidate = "domain:" + strings.TrimSpace(body)
 		} else {
 			if strings.ContainsAny(line, "/*?^") {
+				stats.SkippedInvalid++
 				return nil
 			}
 			candidate = line

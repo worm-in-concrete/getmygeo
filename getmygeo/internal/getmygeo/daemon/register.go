@@ -74,16 +74,5 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			nil,
 			h.log,
 		)
-
-		wireframe.Register[HookTriggerPayload](
-			pnl,
-			"daemon.hook_trigger",
-			wireframe.Spec{
-				Access: wireframe.AccessInternal,
-				Help:   "Trigger post-update hooks (internal only)",
-			},
-			nil,
-			h.hookTrigger,
-		)
 	})
 }
