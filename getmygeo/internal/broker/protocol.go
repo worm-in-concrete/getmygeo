@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"getmygeo/internal/uci"
 )
 
 // MaxFrameSize bounds a single IPC line exchanged between child and broker.
@@ -17,19 +19,22 @@ const MaxFrameSize = 64 * 1024
 
 // IPC operations supported over the broker/child socketpair.
 const (
-	OpPing        = "ping"
-	OpHookTrigger = "hook.trigger"
-	OpReload      = "reload"
+	OpPing         = "ping"
+	OpHookTrigger  = "hook.trigger"
+	OpReload       = "reload"
+	OpConfigMutate = "config.mutate"
 )
 
 // Request is sent by the unprivileged child daemon to the root broker.
-// It intentionally cannot carry shell commands, script paths, or service names:
-// the broker resolves hooks exclusively from its own trusted UCI config.
+// It intentionally cannot carry shell commands, script paths, service names,
+// or raw UCI text: the broker resolves hooks exclusively from its own trusted
+// UCI config and only accepts narrow, schema-validated list/group mutations.
 type Request struct {
-	Op      string `json:"op"`
-	List    string `json:"list,omitempty"`
-	Group   string `json:"group,omitempty"`
-	Changed bool   `json:"changed,omitempty"`
+	Op       string              `json:"op"`
+	List     string              `json:"list,omitempty"`
+	Group    string              `json:"group,omitempty"`
+	Changed  bool                `json:"changed,omitempty"`
+	Mutation *uci.ConfigMutation `json:"mutation,omitempty"`
 }
 
 // Response is returned by the root broker for each Request.

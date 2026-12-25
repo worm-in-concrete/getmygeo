@@ -283,3 +283,141 @@ func TestHookRunner_CloseFlushesPending(t *testing.T) {
 		t.Fatalf("expected Close to flush 1 dae hook, got %+v", calls)
 	}
 }
+
+func TestBroker_ConfigMutateIPC(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "getmygeo")
+	initial := strings.Join([]string{
+		"config global 'main'",
+		"\toption daemon_user 'getmygeo'",
+		"\toption chunk_mem_mb '8'",
+		"\toption max_tmp_mb '32'",
+		"",
+		"config sandbox 'limits'",
+		"\toption path_tmp_dir '/tmp/getmygeo'",
+		"\toption path_output_dir '/usr/share/v2ray'",
+		"\toption path_configs_dir '/etc/sing-box'",
+		"",
+		"config hook 'reload_dns'",
+		"\toption type 'service'",
+		"\toption target 'dnsmasq'",
+		"\tlist list 'ru'",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(initial), 0640); err != nil {
+		t.Fatalf("write initial config: %v", err)
+	}
+	if err := os.Chmod(cfgPath, 0640); err != nil {
+		t.Fatalf("chmod initial config: %v", err)
+	}
+
+	runner := NewHookRunner(HookRunnerOptions{
+		DefaultDebounce: 20 * time.Millisecond,
+		FileExists:      func(p string) bool { return p == "/etc/init.d/dnsmasq" },
+	})
+	defer runner.Close(context.Background())
+
+	b := New(Options{ConfigPath: cfgPath, Runner: runner})
+	if err := b.ReloadConfig(); err != nil {
+		t.Fatalf("ReloadConfig: %v", err)
+	}
+
+	cEnd, sEnd := net.Pipe()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- b.ServeIPC(ctx, sEnd)
+	}()
+
+	client := NewChildClient(cEnd)
+	defer client.Close()
+
+	// Create group and list over IPC.
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind: uci.MutateGroupCreate,
+		Name: "vpn",
+	}); err != nil {
+		t.Fatalf("group.create: %v", err)
+	}
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind:  uci.MutateListCreate,
+		Group: "vpn",
+		List: &uci.ListFields{
+			Name:    "ru",
+			URL:     "https://example.com/ru.txt",
+			Enabled: true,
+			Type:    "ip",
+			OutType: "dat",
+			Path:    "/usr/share/v2ray",
+		},
+	}); err != nil {
+		t.Fatalf("list.create: %v", err)
+	}
+
+	// Reject path traversal outside sandbox roots.
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind: uci.MutateListCreate,
+		List: &uci.ListFields{
+			Name:    "escape",
+			URL:     "https://example.com/escape.txt",
+			Enabled: true,
+			Type:    "ip",
+			OutType: "dat",
+			Path:    "/usr/share/v2ray/../../etc",
+		},
+	}); err == nil {
+		t.Fatalf("expected error for sandbox traversal path")
+	}
+
+	// Reject unknown mutation kind.
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind: "hook.create",
+		Name: "pwn",
+	}); err == nil {
+		t.Fatalf("expected error for unsupported mutation kind")
+	}
+
+	// Verify file mode, hooks, daemon_user, and chunk/tmp limits survived.
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat config: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0640 {
+		t.Errorf("config mode = %04o, want 0640", perm)
+	}
+	got, err := uci.Load(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if got.ChunkMemMB != 8 || got.MaxTmpMB != 32 {
+		t.Errorf("limits lost: chunk_mem_mb=%d max_tmp_mb=%d", got.ChunkMemMB, got.MaxTmpMB)
+	}
+	if len(got.Hooks) != 1 || got.Hooks[0].Name != "reload_dns" {
+		t.Errorf("trusted hook unexpectedly altered: %+v", got.Hooks)
+	}
+	if got.GroupOfList("ru") != "vpn" {
+		t.Errorf("group of ru = %q, want vpn", got.GroupOfList("ru"))
+	}
+
+	// Delete list and group cleanly.
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind: uci.MutateListDelete,
+		Name: "ru",
+	}); err != nil {
+		t.Fatalf("list.delete: %v", err)
+	}
+	if err := client.MutateConfig(ctx, uci.ConfigMutation{
+		Kind: uci.MutateGroupDelete,
+		Name: "vpn",
+	}); err != nil {
+		t.Fatalf("group.delete: %v", err)
+	}
+
+	cancel()
+	_ = client.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeIPC err = %v", err)
+	}
+}

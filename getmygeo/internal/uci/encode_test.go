@@ -398,3 +398,104 @@ func TestEncode_Phase5HookAndDaemonUser(t *testing.T) {
 		t.Errorf("unexpected group hook match: %+v", matched)
 	}
 }
+
+func TestWriteAtomic_PreservesPermissions(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "getmygeo")
+
+	if err := os.WriteFile(path, []byte("initial"), 0640); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatalf("chmod seed: %v", err)
+	}
+	if err := WriteAtomic(path, []byte("updated")); err != nil {
+		t.Fatalf("WriteAtomic: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0640 {
+		t.Errorf("mode = %04o, want 0640", perm)
+	}
+}
+
+func TestEncode_MemoryAndTmpLimitsRoundTrip(t *testing.T) {
+	cfg := &Config{
+		ChunkMemMB: 8,
+		MaxTmpMB:   64,
+		TmpDirs:    []string{"/tmp/getmygeo"},
+	}
+	got := roundTrip(t, cfg)
+	if got.ChunkMemMB != 8 {
+		t.Errorf("ChunkMemMB = %d, want 8", got.ChunkMemMB)
+	}
+	if got.MaxTmpMB != 64 {
+		t.Errorf("MaxTmpMB = %d, want 64", got.MaxTmpMB)
+	}
+}
+
+func TestApplyMutation_SandboxAndAdvancedPreservation(t *testing.T) {
+	cfg := &Config{
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		OutputDirs: []string{"/usr/share/v2ray"},
+		ConfigDirs: []string{"/etc/sing-box"},
+		Lists: []List{
+			{
+				Name:      "ru",
+				URL:       "https://example.com/ru.txt",
+				Enabled:   true,
+				Type:      "ip",
+				OutType:   "dat",
+				Proxy:     "socks5h://127.0.0.1:1080",
+				Aggregate: true,
+				Include:   []string{"cidr:10.0.0.0/24"},
+			},
+		},
+	}
+
+	// Reject paths outside allowed roots, prefix confusion, and traversal.
+	for _, bad := range []string{
+		"relative/dir",
+		"/etc/cron.d",
+		"/usr/share/v2ray2",
+		"/usr/share/v2ray/../../etc",
+		"/etc/sing-box",
+	} {
+		err := ApplyMutation(cfg, ConfigMutation{
+			Kind: MutateListCreate,
+			List: &ListFields{
+				Name:    "evil",
+				URL:     "https://example.com/evil.txt",
+				Enabled: true,
+				Type:    "ip",
+				OutType: "dat",
+				Path:    bad,
+			},
+		})
+		if err == nil {
+			t.Errorf("expected sandbox rejection for path %q", bad)
+		}
+	}
+
+	// Valid list.set preserves advanced root-managed options.
+	if err := ApplyMutation(cfg, ConfigMutation{
+		Kind: MutateListSet,
+		Name: "ru",
+		List: &ListFields{
+			Name:    "ru",
+			URL:     "https://example.com/ru-v2.txt",
+			Enabled: true,
+			Type:    "ip",
+			OutType: "dat",
+			Path:    "/usr/share/v2ray/custom",
+		},
+	}); err != nil {
+		t.Fatalf("list.set failed: %v", err)
+	}
+	l := cfg.FindList("ru")
+	if l == nil || l.Proxy != "socks5h://127.0.0.1:1080" || !l.Aggregate || len(l.Include) != 1 {
+		t.Fatalf("advanced options lost after ApplyMutation: %+v", l)
+	}
+}

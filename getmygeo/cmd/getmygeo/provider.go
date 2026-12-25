@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"getmygeo/internal/broker"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
@@ -29,9 +32,11 @@ import (
 // from a file goes through app.App.ReadSandboxFile, which takes
 // its own reference on the current environment.
 type appState struct {
-	path string
-	cfg  atomic.Pointer[uci.Config]
-	orch atomic.Pointer[orch.Orch]
+	path         string
+	cfg          atomic.Pointer[uci.Config]
+	orch         atomic.Pointer[orch.Orch]
+	brokerClient atomic.Pointer[broker.ChildClient]
+	cfgMu        sync.Mutex
 }
 
 // newAppState builds a provider around an already-parsed
@@ -47,6 +52,12 @@ func newAppState(path string, cfg *uci.Config) *appState {
 // through the active sandbox rather than raw os.Stat.
 func (s *appState) SetOrch(o *orch.Orch) {
 	s.orch.Store(o)
+}
+
+// SetBrokerClient attaches the root-broker IPC client so config mutations
+// are performed by the privileged parent instead of the child process.
+func (s *appState) SetBrokerClient(c *broker.ChildClient) {
+	s.brokerClient.Store(c)
 }
 
 // Config returns the current configuration. Callers must not
@@ -148,32 +159,32 @@ func (s *appState) SandboxRoots(outType string) []string {
 	return cfg.OutputDirs
 }
 
-// Mutate loads the config file from disk, applies fn, and writes
-// the result atomically.
-//
-// Loading from disk rather than reading the atomic pointer is
-// deliberate: between the last reload and this call the file may
-// have been edited out-of-band (SSH, LuCI's UCI editor, another
-// process). Re-reading gives the caller the freshest state and
-// prevents the daemon from overwriting those edits with its
-// in-memory copy.
-//
-// WriteAtomic (temp file + rename in the same directory) means
-// a reader sees either the old file or the new one, never a
-// half-written version. An error from fn or from WriteAtomic
-// leaves the file on disk untouched — no partial writes, no
-// rollback needed.
-//
-// The returned *uci.Config is the post-mutation state. Callers
-// use it to build responses without a second Load. It is NOT
-// installed into the atomic pointer — that is the reload
-// path's job, and only if the caller asks for it.
-func (s *appState) Mutate(fn func(*uci.Config) error) (*uci.Config, error) {
+// ApplyMutation validates and applies a narrow, typed list or group mutation.
+// Under privilege separation it forwards the request to the root broker over
+// IPC and reloads the resulting read-only config from disk; in --no-drop-privs
+// mode it applies and writes atomically in-process under cfgMu.
+func (s *appState) ApplyMutation(mut uci.ConfigMutation) (*uci.Config, error) {
+	if client := s.brokerClient.Load(); client != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := client.MutateConfig(ctx, mut); err != nil {
+			return nil, err
+		}
+		cfg, err := uci.Load(s.path)
+		if err != nil {
+			return nil, fmt.Errorf("reload config after mutation: %w", err)
+		}
+		return cfg, nil
+	}
+
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+
 	cfg, err := uci.Load(s.path)
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
 	}
-	if err := fn(cfg); err != nil {
+	if err := uci.ApplyMutation(cfg, mut); err != nil {
 		return nil, err
 	}
 	if err := uci.WriteAtomic(s.path, uci.Encode(cfg)); err != nil {

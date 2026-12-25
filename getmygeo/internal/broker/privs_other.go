@@ -31,3 +31,8 @@ func setChildCredentials(*exec.Cmd, uint32, uint32, []uint32) {}
 func isRoot() bool {
 	return false
 }
+
+// DupFile is unavailable on non-Linux hosts.
+func DupFile(*os.File) (*os.File, error) {
+	return nil, ErrUnsupported
+}

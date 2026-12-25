@@ -31,12 +31,11 @@ import (
 // # Права и владелец
 //
 // Временный файл создаётся os.CreateTemp с правами 0600.
-// Явный chmod 0644 нужен, чтобы файл читался не только
-// владельцем — конфиг читают разные утилиты и LuCI.
-//
-// Владелец наследуется от процесса: на OpenWRT демон
-// работает от root, файл остаётся root:root. Смена владельца
-// на лету не нужна — демон пишет свои же файлы.
+// Если целевой файл уже существует, сохраняются его права
+// доступа и владелец (на Unix при запуске от root), чтобы
+// защищённый конфиг (например 0640 root:getmygeo) не стал
+// снова world-readable после перезаписи. Для нового файла
+// используется 0644.
 func WriteAtomic(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -69,8 +68,8 @@ func WriteAtomic(path string, data []byte) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("uci: close temp: %w", err)
 	}
-	if err := os.Chmod(tmpName, 0644); err != nil {
-		return fmt.Errorf("uci: chmod temp: %w", err)
+	if err := preserveFileMeta(path, tmpName); err != nil {
+		return err
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return fmt.Errorf("uci: rename: %w", err)

@@ -419,15 +419,13 @@ type ConfigProvider interface {
 	// пользовательского path до записи в конфиг.
 	SandboxRoots(outType string) []string
 
-	// Mutate загружает конфиг с диска, применяет fn,
-	// кодирует и записывает атомарно. Возвращает итоговый
-	// *uci.Config, чтобы вызывающий мог построить ответ без
-	// повторного Load.
+	// ApplyMutation validates and applies a narrow, typed list or group
+	// mutation. Under privilege separation this is executed by the root
+	// broker over IPC so the unprivileged daemon never writes the config
+	// file directly. Returns the post-mutation *uci.Config snapshot.
 	//
-	// Не вызывает reload — это делает handler через
-	// App.ReloadFn, потому что reload не всегда нужен
-	// (например, если запись не удалась).
-	Mutate(fn func(*uci.Config) error) (*uci.Config, error)
+	// Does not trigger reload — handlers call App.ReloadFn after success.
+	ApplyMutation(mut uci.ConfigMutation) (*uci.Config, error)
 
 	// GroupNames возвращает имена всех групп из текущего
 	// конфига, в порядке секций. Пустой список означает,

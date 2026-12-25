@@ -48,8 +48,9 @@ func (h *Handlers) create(
 	caller wireframe.Caller,
 	p CreatePayload,
 ) wireframe.Response {
-	cfg, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
-		return cfg.AddGroup(&uci.Group{Name: p.Name})
+	cfg, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+		Kind: uci.MutateGroupCreate,
+		Name: p.Name,
 	})
 	if err != nil {
 		logging.L.WarnContext(ctx, "group: create failed",
@@ -77,8 +78,10 @@ func (h *Handlers) set(
 	caller wireframe.Caller,
 	p SetPayload,
 ) wireframe.Response {
-	cfg, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
-		return cfg.ReplaceGroup(p.Name, p.NewName)
+	cfg, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+		Kind:    uci.MutateGroupSet,
+		Name:    p.Name,
+		NewName: p.NewName,
 	})
 	if err != nil {
 		logging.L.WarnContext(ctx, "group: rename failed",
@@ -107,8 +110,9 @@ func (h *Handlers) delete(
 	caller wireframe.Caller,
 	p DeletePayload,
 ) wireframe.Response {
-	_, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
-		return cfg.RemoveGroup(p.Name)
+	_, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+		Kind: uci.MutateGroupDelete,
+		Name: p.Name,
 	})
 	if err != nil {
 		logging.L.WarnContext(ctx, "group: delete failed",
