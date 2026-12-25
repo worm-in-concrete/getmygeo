@@ -430,6 +430,9 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 				if res.LastModified != "" {
 					e.LastModified = res.LastModified
 				}
+				if len(res.SourceValidators) > 0 {
+					e.SourceValidators = res.SourceValidators
+				}
 			})
 		} else {
 			ms.Update(name, func(e *state.Entry) {
@@ -442,6 +445,7 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 				e.SHA256 = res.SHA256
 				e.Size = res.Size
 				e.SourceFormat = res.SourceFormat
+				e.SourceValidators = res.SourceValidators
 				if res.RecordCount > 0 {
 					e.RecordCount = res.RecordCount
 					if !opts.Force || e.BaselineCount == 0 || res.RecordCount > e.BaselineCount {

@@ -102,10 +102,11 @@ type Result struct {
 	NotModified bool
 
 	// Metadata captured from the HTTP response and streaming download.
-	ETag         string
-	LastModified string
-	SHA256       string
-	RecordCount  int
+	ETag             string
+	LastModified     string
+	SHA256           string
+	SourceValidators map[string]state.SourceValidator
+	RecordCount      int
 }
 
 // Process runs the full update pipeline for one list.
@@ -152,19 +153,39 @@ func Process(ctx context.Context, req Request) (Result, error) {
 	}
 	defer cleanupWorkspace(ctx, req.Sandbox, wsDir)
 
+	if err := CheckFreeSpace(wsDir, 1<<20); err != nil {
+		return Result{Duration: time.Since(start)}, err
+	}
+
 	progress(ctx, req.Progress, PhaseDownload, StateRunning, "")
 
 	var (
 		fr               fetchResult
 		mergedStats      canonical.Stats
+		sourceValidators map[string]state.SourceValidator
 		alreadyProcessed bool
 	)
 
 	if len(req.List.Sources) > 0 {
-		mergedPath, mStats, shaHex, merr := mergeSources(ctx, req, wsDir)
+		mergedPath, mStats, shaHex, vals, notMod, merr := mergeSources(ctx, req, wsDir)
 		if merr != nil {
 			progress(ctx, req.Progress, PhaseDownload, StateError, merr.Error())
 			return Result{Duration: time.Since(start)}, merr
+		}
+		if notMod {
+			progress(ctx, req.Progress, PhaseDownload, StateSuccess, "not modified")
+			res := Result{
+				TargetPath:       req.List.TargetPath(req.Config),
+				Duration:         time.Since(start),
+				Skipped:          true,
+				NotModified:      true,
+				SourceValidators: vals,
+			}
+			logging.L.InfoContext(ctx, "pipeline: skipped multi-source (not modified)",
+				"list", name,
+				"duration", res.Duration,
+			)
+			return res, nil
 		}
 		fr = fetchResult{
 			path:   mergedPath,
@@ -172,6 +193,7 @@ func Process(ctx context.Context, req Request) (Result, error) {
 			sha256: shaHex,
 		}
 		mergedStats = mStats
+		sourceValidators = vals
 		alreadyProcessed = true
 		progress(ctx, req.Progress, PhaseDownload, StateSuccess, "merged")
 	} else {
@@ -261,14 +283,15 @@ func Process(ctx context.Context, req Request) (Result, error) {
 	progress(ctx, req.Progress, PhaseDeploy, StateSuccess, "updated")
 
 	res := Result{
-		TargetPath:   finalPath,
-		Size:         size,
-		SourceFormat: fr.format,
-		Duration:     time.Since(start),
-		ETag:         fr.etag,
-		LastModified: fr.lastModified,
-		SHA256:       fr.sha256,
-		RecordCount:  stats.Total,
+		TargetPath:       finalPath,
+		Size:             size,
+		SourceFormat:     fr.format,
+		Duration:         time.Since(start),
+		ETag:             fr.etag,
+		LastModified:     fr.lastModified,
+		SHA256:           fr.sha256,
+		SourceValidators: sourceValidators,
+		RecordCount:      stats.Total,
 	}
 
 	logging.L.InfoContext(ctx, "pipeline: complete",

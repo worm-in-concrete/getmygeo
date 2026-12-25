@@ -168,40 +168,105 @@ func EncodeGeoIPFile(sections GeoIPSections, outPath string, sb *sandbox.Sandbox
 	}
 	sort.Strings(codes)
 
-	var b buf
+	pr, pw := io.Pipe()
+	type encRes struct {
+		bytes int64
+		err   error
+	}
+	resCh := make(chan encRes, 1)
 
-	for _, code := range codes {
-		geo := make(buf, 0, 4096)
-		geo.stringField(1, code)
+	go func() {
+		bw := bufio.NewWriterSize(pw, streamBufSize)
+		var (
+			header  buf
+			cidrBuf buf
+			entry   buf
+			written int64
+		)
+		writeChunk := func(p []byte) error {
+			n, werr := bw.Write(p)
+			written += int64(n)
+			return werr
+		}
 
-		for _, c := range sections[code] {
-			cidrBuf := make(buf, 0, 32)
+		for _, code := range codes {
+			cidrs := sections[code]
 
-			// Force IPv4 to a clean 4-byte slice. net.IP often
-			// stores an IPv4 address inside a 16-byte envelope;
-			// v2ray rejects the 16-byte form in a v4 entry.
-			ipBytes := c.IP
-			if v4 := c.IP.To4(); v4 != nil {
-				ipBytes = v4
+			// Pass 1: compute exact encoded GeoIP section length.
+			header.Reset()
+			header.stringField(1, code)
+			secLen := uint64(len(header))
+			for _, c := range cidrs {
+				ipBytes := c.IP
+				if v4 := c.IP.To4(); v4 != nil {
+					ipBytes = v4
+				}
+				cidrBuf.Reset()
+				cidrBuf.bytesField(1, ipBytes)
+				cidrBuf.uint32(2, c.Prefix)
+				secLen += uint64(1 + varintLen(uint64(len(cidrBuf))) + len(cidrBuf))
 			}
 
-			cidrBuf.bytesField(1, ipBytes)
-			cidrBuf.uint32(2, c.Prefix)
-			geo.message(2, cidrBuf)
-		}
-		b.message(1, geo)
-	}
+			// Write outer field 1 key + length + country_code.
+			entry.Reset()
+			entry.key(1, 2)
+			entry.varint(secLen)
+			entry = append(entry, header...)
+			if werr := writeChunk(entry); werr != nil {
+				_ = pw.CloseWithError(werr)
+				resCh <- encRes{bytes: written, err: werr}
+				return
+			}
 
-	if err := sb.WriteFile(sandbox.Tmp, outPath, b); err != nil {
-		return err
+			// Pass 2: stream each CIDR sub-message.
+			for _, c := range cidrs {
+				ipBytes := c.IP
+				if v4 := c.IP.To4(); v4 != nil {
+					ipBytes = v4
+				}
+				cidrBuf.Reset()
+				cidrBuf.bytesField(1, ipBytes)
+				cidrBuf.uint32(2, c.Prefix)
+				entry.Reset()
+				entry.message(2, cidrBuf)
+				if werr := writeChunk(entry); werr != nil {
+					_ = pw.CloseWithError(werr)
+					resCh <- encRes{bytes: written, err: werr}
+					return
+				}
+			}
+		}
+
+		err := bw.Flush()
+		_ = pw.CloseWithError(err)
+		resCh <- encRes{bytes: written, err: err}
+	}()
+
+	writeErr := sb.WriteStream(sandbox.Tmp, outPath, pr)
+	_ = pr.Close()
+	er := <-resCh
+	if writeErr != nil {
+		return writeErr
+	}
+	if er.err != nil {
+		return er.err
 	}
 
 	logging.L.Info("dat: geoip encoded",
 		"path", outPath,
 		"sections", len(sections),
 		"cidrs", total,
-		"bytes", len(b))
+		"bytes", er.bytes)
 	return nil
+}
+
+func varintLen(v uint64) int {
+	n := 1
+	for v >= 0x80 {
+		v >>= 7
+		n++
+	}
+	return n
 }
 
 // DecodeGeoIPFile parses a GeoIPList wire file from a byte slice.

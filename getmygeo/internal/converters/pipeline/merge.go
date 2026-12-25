@@ -16,6 +16,7 @@ import (
 	"getmygeo/internal/converters/textfmt"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/sandbox"
+	"getmygeo/internal/state"
 	"getmygeo/internal/uci"
 )
 
@@ -249,7 +250,7 @@ func mergeSources(
 	ctx context.Context,
 	req Request,
 	wsDir string,
-) (mergedPath string, stats canonical.Stats, shaHex string, err error) {
+) (mergedPath string, stats canonical.Stats, shaHex string, validators map[string]state.SourceValidator, notModified bool, err error) {
 	urls := make([]string, 0, 1+len(req.List.Sources))
 	if strings.TrimSpace(req.List.URL) != "" {
 		urls = append(urls, req.List.URL)
@@ -260,12 +261,86 @@ func mergeSources(
 		}
 	}
 	if len(urls) == 0 {
-		return "", canonical.Stats{}, "", fmt.Errorf("merge: list %q has no source URLs", req.List.Name)
+		return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge: list %q has no source URLs", req.List.Name)
 	}
 
 	opts, err := listCanonicalOptions(req.List)
 	if err != nil {
-		return "", canonical.Stats{}, "", fmt.Errorf("merge: %w", err)
+		return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge: %w", err)
+	}
+
+	canCheck304 := !req.Force && req.Meta != nil && len(req.Meta.SourceValidators) > 0 && targetExists(req.Sandbox, req.List, req.Config)
+	if canCheck304 {
+		for _, rawURL := range urls {
+			if !strings.HasPrefix(rawURL, "http://") && !strings.HasPrefix(rawURL, "https://") {
+				canCheck304 = false
+				break
+			}
+			v, ok := req.Meta.SourceValidators[rawURL]
+			if !ok || (v.ETag == "" && v.LastModified == "") {
+				canCheck304 = false
+				break
+			}
+		}
+	}
+
+	results := make([]fetchResult, len(urls))
+	validators = make(map[string]state.SourceValidator, len(urls))
+	anyModified := false
+	var notModIdx []int
+
+	for i, rawURL := range urls {
+		srcName := fmt.Sprintf("source-%d.src", i+1)
+		var valPtr *state.SourceValidator
+		if canCheck304 {
+			v := req.Meta.SourceValidators[rawURL]
+			valPtr = &v
+		}
+		fr, ferr := fetchURLWithValidator(ctx, req, rawURL, wsDir, srcName, canCheck304, valPtr)
+		if ferr != nil {
+			return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge source %d: %w", i+1, ferr)
+		}
+		results[i] = fr
+		if fr.notModified {
+			notModIdx = append(notModIdx, i)
+			validators[rawURL] = state.SourceValidator{
+				ETag:         fr.etag,
+				LastModified: fr.lastModified,
+				SHA256:       req.Meta.SourceValidators[rawURL].SHA256,
+			}
+		} else {
+			anyModified = true
+			if fr.etag != "" || fr.lastModified != "" || fr.sha256 != "" {
+				validators[rawURL] = state.SourceValidator{
+					ETag:         fr.etag,
+					LastModified: fr.lastModified,
+					SHA256:       fr.sha256,
+				}
+			}
+		}
+	}
+
+	if canCheck304 && !anyModified {
+		return "", canonical.Stats{}, "", validators, true, nil
+	}
+
+	// If at least one source changed, re-fetch the 304 ones unconditionally
+	// so we can merge complete bodies without persisting raw caches on disk.
+	for _, i := range notModIdx {
+		rawURL := urls[i]
+		srcName := fmt.Sprintf("source-%d.src", i+1)
+		fr, ferr := fetchURLWithValidator(ctx, req, rawURL, wsDir, srcName, false, nil)
+		if ferr != nil {
+			return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge source %d refetch: %w", i+1, ferr)
+		}
+		results[i] = fr
+		if fr.etag != "" || fr.lastModified != "" || fr.sha256 != "" {
+			validators[rawURL] = state.SourceValidator{
+				ETag:         fr.etag,
+				LastModified: fr.lastModified,
+				SHA256:       fr.sha256,
+			}
+		}
 	}
 
 	var (
@@ -278,19 +353,14 @@ func mergeSources(
 		}
 	}()
 
-	for i, rawURL := range urls {
-		srcName := fmt.Sprintf("source-%d.src", i+1)
-		fr, ferr := fetchURL(ctx, req, rawURL, wsDir, srcName, false)
-		if ferr != nil {
-			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d: %w", i+1, ferr)
-		}
+	for i, fr := range results {
 		plainPath, serr := stageCanonicalPlain(req, fr.path, fr.format, wsDir, fmt.Sprintf("source-%d.txt", i+1))
 		if serr != nil {
-			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d: %w", i+1, serr)
+			return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge source %d: %w", i+1, serr)
 		}
 		rc, oerr := req.Sandbox.Open(sandbox.Tmp, plainPath)
 		if oerr != nil {
-			return "", canonical.Stats{}, "", fmt.Errorf("merge source %d open: %w", i+1, oerr)
+			return "", canonical.Stats{}, "", nil, false, fmt.Errorf("merge source %d open: %w", i+1, oerr)
 		}
 		closers = append(closers, rc)
 		readers = append(readers, rc)
@@ -299,7 +369,7 @@ func mergeSources(
 	mergedPath = filepath.Join(wsDir, mergedCanonicalName)
 	stats, shaHex, err = streamMergeToSandbox(req, wsDir, mergedPath, readers, opts)
 	if err != nil {
-		return "", stats, "", fmt.Errorf("merge: %w", err)
+		return "", stats, "", nil, false, fmt.Errorf("merge: %w", err)
 	}
 
 	logging.L.InfoContext(ctx, "merge: complete",
@@ -311,7 +381,7 @@ func mergeSources(
 		"dropped_attr", stats.DroppedByAttr,
 		"dropped_exclude", stats.DroppedByExclude,
 	)
-	return mergedPath, stats, shaHex, nil
+	return mergedPath, stats, shaHex, validators, false, nil
 }
 
 // processCanonicalFile streams srcPath through canonical.MergeStreams

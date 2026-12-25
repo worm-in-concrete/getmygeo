@@ -26,19 +26,28 @@ const (
 	schemaVersion = 1
 )
 
+// SourceValidator holds HTTP caching metadata for one source URL in a
+// multi-source list.
+type SourceValidator struct {
+	ETag         string `json:"etag,omitempty"`
+	LastModified string `json:"last_modified,omitempty"`
+	SHA256       string `json:"sha256,omitempty"`
+}
+
 // Entry holds metadata for a single configured list.
 type Entry struct {
-	ETag          string `json:"etag,omitempty"`
-	LastModified  string `json:"last_modified,omitempty"`
-	SHA256        string `json:"sha256,omitempty"`
-	Size          int64  `json:"size,omitempty"`
-	SourceFormat  string `json:"source_format,omitempty"`
-	LastChecked   int64  `json:"last_checked,omitempty"`
-	LastUpdated   int64  `json:"last_updated,omitempty"`
-	LastError     string `json:"last_error,omitempty"`
-	RecordCount   int    `json:"record_count,omitempty"`
-	BaselineCount int    `json:"baseline_count,omitempty"`
-	NotModified   bool   `json:"not_modified,omitempty"`
+	ETag             string                     `json:"etag,omitempty"`
+	LastModified     string                     `json:"last_modified,omitempty"`
+	SHA256           string                     `json:"sha256,omitempty"`
+	Size             int64                      `json:"size,omitempty"`
+	SourceFormat     string                     `json:"source_format,omitempty"`
+	SourceValidators map[string]SourceValidator `json:"source_validators,omitempty"`
+	LastChecked      int64                      `json:"last_checked,omitempty"`
+	LastUpdated      int64                      `json:"last_updated,omitempty"`
+	LastError        string                     `json:"last_error,omitempty"`
+	RecordCount      int                        `json:"record_count,omitempty"`
+	BaselineCount    int                        `json:"baseline_count,omitempty"`
+	NotModified      bool                       `json:"not_modified,omitempty"`
 }
 
 type fileData struct {
