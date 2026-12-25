@@ -248,12 +248,15 @@ function coerce(value, type) {
         return value === 'true' || value === '1';
     }
     if (type === 'int' || type === 'uint' || type === 'int64' || type === 'uint64') {
+        if (!/^-?\d+$/.test(String(value).trim())) return value;
         const n = parseInt(value, 10);
-        return isNaN(n) ? value : n;
+        return Number.isSafeInteger(n) ? n : value;
     }
-    if (type === 'float') {
-        const n = parseFloat(value);
-        return isNaN(n) ? value : n;
+    if (type === 'float' || type === 'float64') {
+        const s = String(value).trim();
+        if (!s || !/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s)) return value;
+        const n = parseFloat(s);
+        return Number.isFinite(n) ? n : value;
     }
     return value;
 }
@@ -267,6 +270,12 @@ function coerce(value, type) {
 // Если когда-нибудь появится вложенный, эту функцию надо будет
 // заменить на рекурсивную версию.
 function subsetLoose(sub, sup) {
+    if (!sup || typeof sup !== 'object') {
+        for (const k in sub) {
+            if (Object.prototype.hasOwnProperty.call(sub, k)) return false;
+        }
+        return true;
+    }
     for (const k in sub) {
         if (Object.prototype.hasOwnProperty.call(sub, k)) {
             if (sup[k] === undefined) return false;

@@ -97,6 +97,9 @@ function renderTile(list) {
     ]);
 
     tile.addEventListener('gmg:event', onTileEvent);
+    tile.addEventListener('gmg:error', function () {
+        flashTile(tile, false);
+    });
 
     // Реакция на успешный ack RPC-вызова. list.delete —
     // единственный случай здесь: тайл удаляет себя сам.
@@ -107,36 +110,46 @@ function renderTile(list) {
         var detail = ev.detail;
         if (detail.tag === 'list.delete' &&
             detail.payload.name === list.name) {
+            var body = tile.parentElement;
             tile.remove();
+            if (body && body.classList.contains('gmg-dashboard__body') &&
+                body.querySelectorAll('.gmg-tile').length === 0) {
+                body.replaceWith(h('p', { 'class': 'gmg-dashboard__empty' }, _('None')));
+            }
         }
     });
 
     return tile;
 }
 
+function flashTile(el, ok) {
+    var okClass = 'gmg-tile--flash-ok';
+    var errClass = 'gmg-tile--flash-err';
+    var activeClass = ok ? okClass : errClass;
+
+    if (el._gmgFlashTimer) {
+        clearTimeout(el._gmgFlashTimer);
+        el._gmgFlashTimer = null;
+    }
+
+    el.classList.remove(okClass);
+    el.classList.remove(errClass);
+    void el.offsetWidth;
+    el.classList.add(activeClass);
+    el._gmgFlashTimer = setTimeout(function () {
+        el.classList.remove(activeClass);
+        el._gmgFlashTimer = null;
+    }, 1800);
+}
+
 function onTileEvent(ev) {
     var el = ev.currentTarget;
     var event = ev.detail;
 
-    var okClass = 'gmg-tile--flash-ok';
-    var errClass = 'gmg-tile--flash-err';
-
     if (event.state === 'success') {
-        el.classList.remove(errClass);
-        el.classList.remove(okClass);
-        void el.offsetWidth;
-        el.classList.add(okClass);
-        setTimeout(function () {
-            el.classList.remove(okClass);
-        }, 1800);
+        flashTile(el, true);
     } else if (event.state === 'failure') {
-        el.classList.remove(okClass);
-        el.classList.remove(errClass);
-        void el.offsetWidth;
-        el.classList.add(errClass);
-        setTimeout(function () {
-            el.classList.remove(errClass);
-        }, 1800);
+        flashTile(el, false);
     }
 }
 
@@ -251,6 +264,21 @@ function countFromDom(root) {
 // ─── Страница ───────────────────────────────────────────────
 
 export function renderPage(resp) {
+    if (resp && resp.ok === false) {
+        return h('div', {
+            'class': 'cbi-map gmg-page',
+            'data-gmg-root': '',
+            'data-gmg-dashboard': 'list',
+            'data-gmg-filter': 'all',
+        }, [
+            h('div', { 'class': 'gmg-page__head' }, [
+                h('h2', { 'class': 'gmg-page__title' }, _('GetMyGeo Lists')),
+            ]),
+            h('div', { 'class': 'gmg-modal__error' },
+                _('Failed to load lists: ') + (resp.error || _('unknown error'))),
+        ]);
+    }
+
     var lists = (resp && resp.data && resp.data.lists) || [];
     var sections = groupLists(lists);
 

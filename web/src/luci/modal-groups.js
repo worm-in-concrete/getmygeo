@@ -18,9 +18,9 @@
 //   list.set    {name, group}    — перемещение между группами
 //   group.delete {name}          — удаление группы
 //
-// Порядок: сначала создаём, потом переименовываем, потом
-// двигаем списки, потом удаляем группы. Так новые группы есть
-// к моменту перемещения, а удаление не мешает.
+// Порядок: сначала удаляем группы, потом переименовываем
+// (с временным именем для циклов/конфликтов), потом создаём
+// новые, потом двигаем списки. Реализация — api.planGroupOps.
 //
 // Модалка не хранит «сессию с накопленными изменениями».
 // Каждый успешный RPC немедленно оповещает вызывающего через
@@ -87,125 +87,7 @@ function validateDraft(draft) {
 }
 
 function buildOps(draft) {
-    var creates = [];
-    var renames = [];
-    var moves = [];
-    var deletes = [];
-
-    var renameMap = {};
-    draft.groups.forEach(function (g) {
-        if (g.deleted) return;
-        if (g.original !== null && g.name !== g.original) {
-            renameMap[g.original] = g.name;
-        }
-    });
-
-    // Resolve rename order / cycles (e.g. A<->B) safely via a
-    // temporary group name when a target name is currently held by
-    // another active group.
-    var activeRenameTargets = {};
-    var remainingRenames = [];
-    draft.groups.forEach(function (g) {
-        if (g.deleted || g.original === null || g.name === g.original) return;
-        remainingRenames.push({ from: g.original, to: g.name });
-        activeRenameTargets[g.name] = true;
-    });
-
-    if (remainingRenames.length > 0) {
-        var occupied = {};
-        draft.groups.forEach(function (g) {
-            if (g.original !== null) occupied[g.original] = true;
-        });
-        var staged = [];
-        var tmpIdx = 0;
-        function allocTmp() {
-            var candidate;
-            do {
-                candidate = '__gmg_tmp_' + (tmpIdx++);
-            } while (occupied[candidate] || activeRenameTargets[candidate]);
-            occupied[candidate] = true;
-            return candidate;
-        }
-
-        // First move any group whose target name is still occupied
-        // out of the way to a unique temporary name.
-        remainingRenames.forEach(function (r) {
-            if (occupied[r.to] && r.to !== r.from) {
-                var tmp = allocTmp();
-                renames.push({
-                    tag: 'group.set',
-                    payload: { name: r.from, new_name: tmp },
-                });
-                staged.push({ from: tmp, to: r.to });
-            } else {
-                renames.push({
-                    tag: 'group.set',
-                    payload: { name: r.from, new_name: r.to },
-                });
-                delete occupied[r.from];
-                occupied[r.to] = true;
-            }
-        });
-        staged.forEach(function (r) {
-            renames.push({
-                tag: 'group.set',
-                payload: { name: r.from, new_name: r.to },
-            });
-        });
-    }
-
-    draft.groups.forEach(function (g) {
-        if (g.deleted && g.original !== null) {
-            deletes.push({
-                tag: 'group.delete',
-                payload: { name: g.original },
-            });
-            return;
-        }
-        if (g.original === null && g.name) {
-            creates.push({
-                tag: 'group.create',
-                payload: { name: g.name },
-            });
-        }
-    });
-
-    var currentGroupOf = {};
-    draft.groups.forEach(function (g) {
-        if (g.deleted) return;
-        g.members.forEach(function (n) { currentGroupOf[n] = g.name; });
-    });
-    draft.ungrouped.members.forEach(function (n) {
-        currentGroupOf[n] = '';
-    });
-
-    Object.keys(draft.listsByName).forEach(function (name) {
-        var entry = draft.listsByName[name];
-        var info = entry.info;
-        var was = entry.originalGroup || '';
-        if (renameMap[was]) was = renameMap[was];
-        var now = currentGroupOf[name] || '';
-        if (was !== now) {
-            moves.push({
-                tag: 'list.set',
-                payload: {
-                    name: info.name,
-                    enabled: info.enabled,
-                    type: info.type,
-                    url: info.url,
-                    path: info.path || '',
-                    tag: info.tag || '',
-                    interval: info.interval || 0,
-                    output_type: info.output_type,
-                    timezone: info.timezone || '',
-                    at: info.at || '',
-                    group: now || '',
-                },
-            });
-        }
-    });
-
-    return creates.concat(renames, moves, deletes);
+    return api.planGroupOps(draft);
 }
 
 function open(lists, groups, options) {
@@ -239,6 +121,7 @@ function openWithDraft(draft, options) {
 
     function findGroupOf(listName) {
         for (var i = 0; i < draft.groups.length; i++) {
+            if (draft.groups[i].deleted) continue;
             if (draft.groups[i].members.indexOf(listName) >= 0) {
                 return draft.groups[i];
             }
@@ -305,6 +188,14 @@ function openWithDraft(draft, options) {
                 'type': 'button',
             }, _('Del'));
             delBtn.addEventListener('click', function () {
+                if (group.members.length > 0) {
+                    group.members.forEach(function (m) {
+                        if (draft.ungrouped.members.indexOf(m) < 0) {
+                            draft.ungrouped.members.push(m);
+                        }
+                    });
+                    group.members = [];
+                }
                 if (group.original === null) {
                     var i = draft.groups.indexOf(group);
                     if (i >= 0) draft.groups.splice(i, 1);
@@ -330,39 +221,52 @@ function openWithDraft(draft, options) {
             }, _('Empty')));
         }
 
-        var addBtn = E('button', {
+        var isUnsavedGroup = !isUngrouped && group.original === null;
+        var addBtnAttrs = {
             'class': 'cbi-button cbi-button-neutral gmg-btn gmg-btn--ok gmg-group-bubble__add',
             'type': 'button',
-        }, '+ ' + _('Add DB'));
+        };
+        if (isUnsavedGroup) {
+            addBtnAttrs.disabled = true;
+            addBtnAttrs.title = _('Save the new group before adding lists to it');
+        }
+        var addBtn = E('button', addBtnAttrs, '+ ' + _('Add DB'));
 
-        addBtn.addEventListener('click', function () {
-            L.require('getmygeo.modal-list').then(function (m) {
-                m.open(null, {
-                    defaultGroup: isUngrouped ? '' : group.name,
-                    onChanged: function (list) {
-                        if (list && list.name) {
-                            draft.listsByName[list.name] = {
-                                info: list,
-                                originalGroup: group.name || '',
-                            };
-                            group.members.push(list.name);
-                        }
-                        // Отмечаем, что на сервере уже есть изменения,
-                        // но не перезагружаем страницу, пока открыта
-                        // модалка групп — иначе потеряется черновик.
-                        dirtyFromChild = true;
-                        openWithDraft(draft, Object.assign({}, opts, {
-                            _dirty: true,
-                        }));
-                    },
-                    onCancel: function () {
-                        openWithDraft(draft, Object.assign({}, opts, {
-                            _dirty: dirtyFromChild,
-                        }));
-                    },
+        if (!isUnsavedGroup) {
+            addBtn.addEventListener('click', function () {
+                // On the server, an existing renamed group still has
+                // name group.original until Save commits the rename.
+                var targetGroup = isUngrouped ? '' : group.original;
+                L.require('getmygeo.modal-list').then(function (m) {
+                    m.open(null, {
+                        defaultGroup: targetGroup,
+                        onChanged: function (list) {
+                            if (list && list.name) {
+                                draft.listsByName[list.name] = {
+                                    info: list,
+                                    originalGroup: targetGroup,
+                                };
+                                group.members.push(list.name);
+                            }
+                            // Отмечаем, что на сервере уже есть изменения,
+                            // но не перезагружаем страницу, пока открыта
+                            // модалка групп — иначе потеряется черновик.
+                            dirtyFromChild = true;
+                            openWithDraft(draft, Object.assign({}, opts, {
+                                _dirty: true,
+                            }));
+                        },
+                        onCancel: function () {
+                            openWithDraft(draft, Object.assign({}, opts, {
+                                _dirty: dirtyFromChild,
+                            }));
+                        },
+                    });
+                }).catch(function (e) {
+                    showError(String((e && e.message) || e));
                 });
             });
-        });
+        }
 
         var body = E('div', { 'class': 'gmg-group-bubble__body' }, [
             cardsEl,
@@ -478,7 +382,7 @@ function openWithDraft(draft, options) {
         }).catch(function (e) {
             btnSave.disabled = false;
             btnSave.textContent = _('Save');
-            showError(String(e.message || e));
+            showError(String((e && e.message) || e));
         });
     });
 

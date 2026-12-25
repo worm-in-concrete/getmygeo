@@ -95,6 +95,23 @@ export function createApp({ root, api, actions }) {
         api.call(tag, payload).then(function (resp) {
             log.debug('boot: ack', tag, resp);
 
+            if (!resp || resp.ok !== true) {
+                var msg = (resp && resp.error) || 'request rejected';
+                log.error('boot: call rejected', tag, msg, resp);
+                tasks.remove(task);
+                if (task.el) task.el.classList.remove('gmg-btn--pending');
+                el.dispatchEvent(new CustomEvent('gmg:error', {
+                    bubbles: true,
+                    composed: false,
+                    detail: {
+                        tag: tag,
+                        payload: payload,
+                        error: msg,
+                    },
+                }));
+                return;
+            }
+
             // Оповещаем UI. bubbles: true — кнопка сидит
             // глубоко в дереве, а слушатели находятся на
             // плитке, секции, корне. Все они должны увидеть
@@ -124,6 +141,15 @@ export function createApp({ root, api, actions }) {
             log.error('boot: call failed', tag, err);
             tasks.remove(task);
             if (task.el) task.el.classList.remove('gmg-btn--pending');
+            el.dispatchEvent(new CustomEvent('gmg:error', {
+                bubbles: true,
+                composed: false,
+                detail: {
+                    tag: tag,
+                    payload: payload,
+                    error: (err && err.message) || String(err),
+                },
+            }));
         });
     }
 
@@ -206,7 +232,9 @@ export function createApp({ root, api, actions }) {
             started = true;
 
             api.call('meta.manifest', {}).then(function (resp) {
-                adapter.setManifest(resp && resp.data);
+                if (resp && resp.ok === true && resp.data) {
+                    adapter.setManifest(resp.data);
+                }
             }).catch(function (err) {
                 log.warn('boot: manifest unavailable, using string types', err);
             });

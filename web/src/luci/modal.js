@@ -33,11 +33,20 @@ function fieldEl(f) {
         input = E('select', {
             'class': 'cbi-input-select gmg-field__input',
         });
+        var matched = false;
         (f.options || []).forEach(function (o) {
             var opt = E('option', { 'value': o.value }, o.label);
-            if (String(o.value) === String(f.value)) opt.selected = true;
+            if (String(o.value) === String(f.value)) {
+                opt.selected = true;
+                matched = true;
+            }
             input.appendChild(opt);
         });
+        if (!matched && f.value !== undefined && f.value !== null && f.value !== '') {
+            var extraOpt = E('option', { 'value': String(f.value) }, String(f.value));
+            extraOpt.selected = true;
+            input.appendChild(extraOpt);
+        }
         inputForDisplay = input;
 
     } else if (f.kind === 'toggle') {
@@ -204,7 +213,7 @@ function open(opts) {
         }).catch(function (err) {
             btnSave.disabled = false;
             btnSave.textContent = label;
-            showBackendError(String(err.message || err));
+            showBackendError(String((err && err.message) || err));
         });
     });
 

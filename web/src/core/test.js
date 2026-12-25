@@ -12,7 +12,13 @@ import { decode, encode } from './envelope.js';
 import { createPoller } from './poller.js';
 import { createTasks } from './tasks.js';
 import { createEngine } from './engine.js';
-import { validateInterval, validatePath } from './list-validators.js';
+import {
+    OUTPUT_TYPES,
+    validateInterval,
+    validateOutputType,
+    validatePath,
+} from './list-validators.js';
+import { planGroupOps } from './groups.js';
 
 // ─── мини-runner ──────────────────────────────────────────────────────
 
@@ -836,6 +842,102 @@ await test('validatePath отклоняет .. traversal', () => {
     assert.ok(validatePath('/usr/share/dae/../etc/passwd', ['/usr/share/dae']));
     assert.ok(validatePath('/usr/share/dae/..', ['/usr/share/dae']));
     assert.ok(validatePath('/etc/passwd', ['/usr/share/dae']));
+});
+
+await test('validateOutputType принимает все 9 форматов бэкенда', () => {
+    const expected = ['plain', 'dat', 'srs', 'mrs', 'json', 'dnsmasq', 'nftables', 'adblock', 'mihomo'];
+    assert.deepEqual(OUTPUT_TYPES, expected);
+    for (const fmt of expected) {
+        assert.equal(validateOutputType(fmt), null, fmt);
+    }
+    assert.ok(validateOutputType('yaml'));
+    assert.ok(validateOutputType(''));
+});
+
+section('planGroupOps');
+
+await test('удаление и пересоздание того же имени идёт в порядке delete -> create', () => {
+    const ops = planGroupOps({
+        groups: [
+            { original: 'foo', name: 'foo', deleted: true, members: [] },
+            { original: null, name: 'foo', deleted: false, members: ['a'] },
+        ],
+        ungrouped: { isUngrouped: true, members: ['b'] },
+        listsByName: {
+            a: { info: { name: 'a', enabled: true, type: 'ip', url: 'https://x', output_type: 'dat' }, originalGroup: 'foo' },
+            b: { info: { name: 'b', enabled: true, type: 'ip', url: 'https://y', output_type: 'dat' }, originalGroup: 'foo' },
+        },
+    });
+    assert.deepEqual(ops.map((o) => o.tag), ['group.delete', 'group.create', 'list.set']);
+    assert.equal(ops[0].payload.name, 'foo');
+    assert.equal(ops[1].payload.name, 'foo');
+    assert.equal(ops[2].payload.name, 'a');
+    assert.equal(ops[2].payload.group, 'foo');
+});
+
+await test('переименование foo->bar и создание нового foo не конфликтует', () => {
+    const ops = planGroupOps({
+        groups: [
+            { original: 'foo', name: 'bar', deleted: false, members: [] },
+            { original: null, name: 'foo', deleted: false, members: [] },
+        ],
+        ungrouped: { isUngrouped: true, members: [] },
+        listsByName: {},
+    });
+    assert.deepEqual(ops.map((o) => o.tag), ['group.set', 'group.create']);
+    assert.deepEqual(ops[0].payload, { name: 'foo', new_name: 'bar' });
+    assert.deepEqual(ops[1].payload, { name: 'foo' });
+});
+
+await test('обмен именами A<->B использует временное имя', () => {
+    const ops = planGroupOps({
+        groups: [
+            { original: 'A', name: 'B', deleted: false, members: [] },
+            { original: 'B', name: 'A', deleted: false, members: [] },
+        ],
+        ungrouped: { isUngrouped: true, members: [] },
+        listsByName: {},
+    });
+    assert.ok(ops.every((o) => o.tag === 'group.set'));
+    assert.equal(ops.length, 4);
+    assert.ok(ops[0].payload.new_name.startsWith('__gmg_tmp_'));
+    assert.ok(ops[1].payload.new_name.startsWith('__gmg_tmp_'));
+    assert.equal(ops[2].payload.new_name, 'B');
+    assert.equal(ops[3].payload.new_name, 'A');
+});
+
+await test('удаление A и переименование B->A не требует временного имени', () => {
+    const ops = planGroupOps({
+        groups: [
+            { original: 'A', name: 'A', deleted: true, members: [] },
+            { original: 'B', name: 'A', deleted: false, members: ['x'] },
+        ],
+        ungrouped: { isUngrouped: true, members: [] },
+        listsByName: {
+            x: { info: { name: 'x', enabled: true, type: 'ip', url: 'https://x', output_type: 'mrs' }, originalGroup: 'A' },
+        },
+    });
+    assert.deepEqual(ops.map((o) => o.tag), ['group.delete', 'group.set', 'list.set']);
+    assert.deepEqual(ops[1].payload, { name: 'B', new_name: 'A' });
+    assert.equal(ops[2].payload.output_type, 'mrs');
+    assert.equal(ops[2].payload.group, 'A');
+});
+
+await test('перенос из удалённой группы в переименованную сохраняет новый целевой group', () => {
+    const ops = planGroupOps({
+        groups: [
+            { original: 'old', name: 'old', deleted: true, members: [] },
+            { original: 'src', name: 'dst', deleted: false, members: ['l1'] },
+        ],
+        ungrouped: { isUngrouped: true, members: [] },
+        listsByName: {
+            l1: { info: { name: 'l1', enabled: false, type: 'domain', url: 'https://x', output_type: 'json' }, originalGroup: 'old' },
+        },
+    });
+    assert.deepEqual(ops.map((o) => o.tag), ['group.delete', 'group.set', 'list.set']);
+    assert.equal(ops[2].payload.group, 'dst');
+    assert.equal(ops[2].payload.enabled, false);
+    assert.equal(ops[2].payload.type, 'domain');
 });
 
 // ─── итог ────────────────────────────────────────────────────────────
