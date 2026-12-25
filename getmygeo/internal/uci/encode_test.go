@@ -522,3 +522,37 @@ func TestConfigSampleLoads(t *testing.T) {
 		}
 	}
 }
+
+func TestEncode_InputDirsAndMultiPath(t *testing.T) {
+	cfg := &Config{
+		TmpDirs:    []string{"/tmp/getmygeo"},
+		OutputDirs: []string{"/usr/share/v2ray", "/etc/dae"},
+		ConfigDirs: []string{"/etc/sing-box"},
+		StateDirs:  []string{"/var/lib/getmygeo"},
+		InputDirs:  []string{"/etc/getmygeo/input", "/srv/geo-local"},
+	}
+
+	got := roundTrip(t, cfg)
+	if len(got.OutputDirs) != 2 || got.OutputDirs[1] != "/etc/dae" {
+		t.Fatalf("OutputDirs = %v", got.OutputDirs)
+	}
+	if len(got.InputDirs) != 2 || got.InputDirs[0] != "/etc/getmygeo/input" || got.InputDirs[1] != "/srv/geo-local" {
+		t.Fatalf("InputDirs = %v", got.InputDirs)
+	}
+
+	// Verify repeated `list` syntax also works for path_input_dir.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "getmygeo")
+	raw := "config sandbox 'limits'\n\tlist path_input_dir '/etc/getmygeo/input'\n\tlist path_input_dir '/opt/lists'\n"
+	if err := os.WriteFile(path, []byte(raw), 0644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	parsed, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(parsed.InputDirs) != 2 || parsed.InputDirs[0] != "/etc/getmygeo/input" || parsed.InputDirs[1] != "/opt/lists" {
+		t.Fatalf("parsed InputDirs = %v", parsed.InputDirs)
+	}
+}
+

@@ -410,6 +410,7 @@ func runDaemon() {
 		"output_dirs", cfg.OutputDirs,
 		"config_dirs", cfg.ConfigDirs,
 		"state_dirs", cfg.StateDirs,
+		"input_dirs", cfg.InputDirs,
 	)
 
 	// Default mode: root broker opens dual sockets, keeps trusted hook config,
@@ -724,6 +725,7 @@ func buildEnvironment(cfg *uci.Config) (*orch.Environment, error) {
 		Output:  cfg.OutputDirs,
 		Configs: cfg.ConfigDirs,
 		State:   cfg.StateDirs,
+		Input:   cfg.InputDirs,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: %w", err)
@@ -977,6 +979,9 @@ func runCheck() {
 	for _, r := range cfg.StateDirs {
 		fmt.Printf("  [state]   %s\n", r)
 	}
+	for _, r := range cfg.InputDirs {
+		fmt.Printf("  [input]   %s (read-only)\n", r)
+	}
 
 	fmt.Println()
 	fmt.Println("sandbox write access:")
@@ -986,6 +991,18 @@ func runCheck() {
 			continue
 		}
 		fmt.Printf("  OK    %s\n", r)
+	}
+
+	if len(cfg.InputDirs) > 0 {
+		fmt.Println()
+		fmt.Println("sandbox read access:")
+		for _, r := range cfg.InputDirs {
+			if err := probeReadable(r); err != nil {
+				fmt.Printf("  FAIL  %-30s %v\n", r, err)
+				continue
+			}
+			fmt.Printf("  OK    %s\n", r)
+		}
 	}
 
 	fmt.Println()
@@ -1068,6 +1085,23 @@ func probeWritable(dir string) error {
 	if err := os.Remove(probe); err != nil {
 		return fmt.Errorf("cleanup: %w", err)
 	}
+	return nil
+}
+
+// probeReadable checks that dir exists and can be opened for reading.
+func probeReadable(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("not a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	_ = entries
 	return nil
 }
 

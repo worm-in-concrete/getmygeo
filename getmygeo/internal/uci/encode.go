@@ -136,6 +136,9 @@ func writeSandbox(b *bytes.Buffer, cfg *Config) {
 	if len(cfg.StateDirs) > 0 {
 		writeOption(b, "path_state_dir", strings.Join(cfg.StateDirs, ","))
 	}
+	if len(cfg.InputDirs) > 0 {
+		writeOption(b, "path_input_dir", strings.Join(cfg.InputDirs, ","))
+	}
 
 	b.WriteByte('\n')
 }

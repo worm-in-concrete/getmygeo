@@ -4,51 +4,74 @@
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [string]$RemoteUser = "root",
+    [string]$RemoteHost = "rt"
+)
 
 $ErrorActionPreference = "Stop"
 
 # ─────────────────────────────────────────────────────────────────────────
-# Настройки
+# Пути (относительно расположения этого скрипта)
 # ─────────────────────────────────────────────────────────────────────────
-$RemoteUser  = "root"
-$RemoteHost  = "rt"
+$WebRoot     = $PSScriptRoot
 $SSH_Target  = "$RemoteUser@$RemoteHost"
 
-# Локальная папка с собранными файлами и маской для отправки
-$LocalDist   = Join-Path -Path $PWD -ChildPath "dist\*"
-
-# Точный путь до собранного JS-файла для проверки MD5 хэша
-# Перенаправлено на api.js по пути /www/luci-static/resources/view/getmygeo/api.js
-$LocalAsset  = Join-Path -Path $PWD -ChildPath "dist\www\luci-static\resources\view\getmygeo\api.js"
-$RemoteAsset = "/www/luci-static/resources/view/getmygeo/api.js"
+$StageDir    = Join-Path -Path $WebRoot -ChildPath "dist\stage"
+$BuiltApi    = Join-Path -Path $WebRoot -ChildPath "dist\api.js"
+$RemoteAsset = "/www/luci-static/resources/getmygeo/api.js"
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 1: Запуск сборки фронтенда
+# Шаг 1: Сборка фронтенда
 # ─────────────────────────────────────────────────────────────────────────
 Write-Host "=== Starting Frontend Build ===" -ForegroundColor Cyan
 
-# Запускаем сборку через npm
-npm run build
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[-] Error: Webpack build failed." -ForegroundColor Red
-    exit 1
+Push-Location $WebRoot
+try {
+    npm run build
+    if ($LASTEXITCODE -ne 0) {
+        throw "npm run build failed (exit $LASTEXITCODE)."
+    }
+} finally {
+    Pop-Location
 }
 
-if (-not (Test-Path $LocalAsset)) {
-    Write-Host "[-] Error: Built asset not found at $LocalAsset" -ForegroundColor Red
+if (-not (Test-Path $BuiltApi)) {
+    Write-Host "[-] Error: Built asset not found at $BuiltApi" -ForegroundColor Red
     exit 1
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 2: Загрузка всех файлов через SCP в корень роутера
+# Шаг 2: Подготовка дерева файлов для OpenWrt в dist\stage
 # ─────────────────────────────────────────────────────────────────────────
-Write-Host "=== Starting Remote Deployment ===" -ForegroundColor Magenta
-Write-Host "1. Uploading assets recursively to root (/) ..." -ForegroundColor Yellow
+Write-Host "=== Staging OpenWrt Layout ===" -ForegroundColor Cyan
 
-# Рекурсивная отправка всего содержимого папки dist в корень роутера
-scp -r $LocalDist "${SSH_Target}:/"
+if (Test-Path $StageDir) {
+    Remove-Item -Path $StageDir -Recurse -Force
+}
+
+$ResDir   = Join-Path -Path $StageDir -ChildPath "www\luci-static\resources\getmygeo"
+$ViewDir  = Join-Path -Path $StageDir -ChildPath "www\luci-static\resources\view\getmygeo"
+$AclDir   = Join-Path -Path $StageDir -ChildPath "usr\share\rpcd\acl.d"
+$MenuDir  = Join-Path -Path $StageDir -ChildPath "usr\share\luci\menu.d"
+
+New-Item -ItemType Directory -Path $ResDir, $ViewDir, $AclDir, $MenuDir -Force | Out-Null
+
+Copy-Item -Path $BuiltApi -Destination (Join-Path $ResDir "api.js") -Force
+Copy-Item -Path (Join-Path $WebRoot "src\luci\modal*.js") -Destination $ResDir -Force
+Copy-Item -Path (Join-Path $WebRoot "src\style\*.css") -Destination $ResDir -Force
+Copy-Item -Path (Join-Path $WebRoot "src\luci\view\*.js") -Destination $ViewDir -Force
+Copy-Item -Path (Join-Path $WebRoot "openwrt\acl.d\luci-app-getmygeo.json") -Destination (Join-Path $AclDir "luci-app-getmygeo.json") -Force
+Copy-Item -Path (Join-Path $WebRoot "openwrt\menu\luci-app-getmygeo.json") -Destination (Join-Path $MenuDir "luci-app-getmygeo.json") -Force
+
+# ─────────────────────────────────────────────────────────────────────────
+# Шаг 3: Загрузка всех файлов через SCP в корень роутера
+# ─────────────────────────────────────────────────────────────────────────
+Write-Host "=== Starting Remote Deployment ($SSH_Target) ===" -ForegroundColor Magenta
+Write-Host "1. Uploading staged assets to / ..." -ForegroundColor Yellow
+
+$StageGlob = Join-Path -Path $StageDir -ChildPath "*"
+scp -r $StageGlob "${SSH_Target}:/"
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[-] Error: SCP upload failed." -ForegroundColor Red
@@ -56,14 +79,11 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 3: Проверка целостности по MD5 основного файла api.js
+# Шаг 4: Проверка целостности по MD5 основного файла api.js
 # ─────────────────────────────────────────────────────────────────────────
 Write-Host "2. Verifying uploaded file integrity..." -ForegroundColor Yellow
 
-# Получаем локальный MD5
-$LocalHash = (Get-FileHash $LocalAsset -Algorithm MD5).Hash.ToLower()
-
-# Получаем удаленный MD5
+$LocalHash = (Get-FileHash $BuiltApi -Algorithm MD5).Hash.ToLower()
 $RemoteHashRaw = ssh $SSH_Target "md5sum $RemoteAsset" 2>$null
 
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RemoteHashRaw)) {
@@ -71,7 +91,6 @@ if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RemoteHashRaw)) {
     exit 1
 }
 
-# Извлекаем хэш из строки ответа md5sum
 $RemoteHash = ($RemoteHashRaw -split " ")[0].ToLower()
 
 if ($LocalHash -eq $RemoteHash) {
@@ -82,13 +101,10 @@ if ($LocalHash -eq $RemoteHash) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 4: Очистка кеша LuCI / uhttpd (БЕЗ использования rm)
+# Шаг 5: Перезапуск rpcd и uhttpd для обновления ACL, меню и кеша LuCI
 # ─────────────────────────────────────────────────────────────────────────
-Write-Host "3. Restarting web server..." -ForegroundColor Yellow
+Write-Host "3. Restarting rpcd and uhttpd..." -ForegroundColor Yellow
 
-# Команда rm удалена. Для сброса кэша без удаления файлов перезапускаем uhttpd.
-# Если LuCI продолжит отдавать старый индекс, используйте стандартный перезапуск сервиса luci (при наличии) 
-# или очистку через перезагрузку роутера.
-ssh $SSH_Target "/etc/init.d/uhttpd restart" 2>$null
+ssh $SSH_Target "/etc/init.d/rpcd restart; /etc/init.d/uhttpd restart" 2>$null
 
 Write-Host "[SUCCESS] Frontend deployed successfully!" -ForegroundColor Green

@@ -13,7 +13,9 @@
                 "/usr/libexec/rpcd/getmygeo": [ "exec" ],
                 "uci:getmygeo.limits.path_output_dir": [ "read" ],
                 "uci:getmygeo.limits.path_configs_dir": [ "read" ],
-                "uci:getmygeo.limits.path_tmp_dir": [ "read" ]
+                "uci:getmygeo.limits.path_tmp_dir": [ "read" ],
+                "uci:getmygeo.limits.path_state_dir": [ "read" ],
+                "uci:getmygeo.limits.path_input_dir": [ "read" ]
             },
             "ubus": {
                 "uci": [ "get", "changes", "sections" ],

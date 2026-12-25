@@ -505,13 +505,13 @@ func targetExists(sb *sandbox.Sandbox, list *uci.List, cfg *uci.Config) bool {
 }
 
 // openSandboxedLocal opens a local source strictly through the sandbox
-// roots (Tmp, Output, Configs).
+// roots (Input, Tmp, Output, Configs).
 func openSandboxedLocal(sb *sandbox.Sandbox, path string) (io.ReadCloser, error) {
 	if !filepath.IsAbs(path) {
 		return nil, fmt.Errorf("local source path must be absolute: %q", path)
 	}
 	var lastErr error
-	for _, cat := range []sandbox.Category{sandbox.Tmp, sandbox.Output, sandbox.Configs} {
+	for _, cat := range []sandbox.Category{sandbox.Input, sandbox.Tmp, sandbox.Output, sandbox.Configs} {
 		f, err := sb.Open(cat, path)
 		if err == nil {
 			return f, nil

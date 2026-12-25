@@ -17,6 +17,9 @@
 //	State    — persistent daemon metadata (state.json). Usually
 //	           /var/lib/getmygeo. Never stores cached list bodies.
 //
+//	Input    — optional read-only local source files consumed by
+//	           the update pipeline (e.g. /etc/getmygeo/input).
+//
 // The category is passed explicitly on every operation. This makes
 // accidental cross-category writes impossible to miss: a deploy
 // step that tries to write into /tmp is rejected, not silently
@@ -70,6 +73,9 @@ const (
 
 	// State holds persistent daemon metadata such as state.json.
 	State
+
+	// Input holds optional read-only local source files.
+	Input
 )
 
 func (c Category) String() string {
@@ -82,6 +88,8 @@ func (c Category) String() string {
 		return "configs"
 	case State:
 		return "state"
+	case Input:
+		return "input"
 	default:
 		return fmt.Sprintf("category(%d)", int(c))
 	}
@@ -89,7 +97,7 @@ func (c Category) String() string {
 
 // numCategories is the number of Category values. Used to size the
 // per-category arrays in Sandbox.
-const numCategories = 4
+const numCategories = 5
 
 // Roots holds the configured directories for each category.
 //
@@ -102,6 +110,7 @@ type Roots struct {
 	Output  []string
 	Configs []string
 	State   []string
+	Input   []string
 }
 
 // pathsFor returns the slice of paths for a category.
@@ -115,6 +124,8 @@ func (r Roots) pathsFor(cat Category) []string {
 		return r.Configs
 	case State:
 		return r.State
+	case Input:
+		return r.Input
 	default:
 		return nil
 	}
@@ -158,6 +169,7 @@ func New(r Roots) (*Sandbox, error) {
 		{Output, r.Output},
 		{Configs, r.Configs},
 		{State, r.State},
+		{Input, r.Input},
 	}
 
 	// Detect roots that appear in more than one category. This is
@@ -186,13 +198,17 @@ func New(r Roots) (*Sandbox, error) {
 			}
 			cleaned := filepath.Clean(p)
 
-			if err := os.MkdirAll(cleaned, 0755); err != nil {
-				sb.Close()
-				logging.L.Error("sandbox: cannot create root",
-					"category", e.cat.String(),
-					"path", cleaned,
-					"err", err)
-				return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+			// Input roots are read-only and user-managed; never try to
+			// create them as a side effect of daemon startup.
+			if e.cat != Input {
+				if err := os.MkdirAll(cleaned, 0755); err != nil {
+					sb.Close()
+					logging.L.Error("sandbox: cannot create root",
+						"category", e.cat.String(),
+						"path", cleaned,
+						"err", err)
+					return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+				}
 			}
 
 			root, err := os.OpenRoot(cleaned)
@@ -225,7 +241,8 @@ func New(r Roots) (*Sandbox, error) {
 		"tmp", len(sb.roots[Tmp]),
 		"output", len(sb.roots[Output]),
 		"configs", len(sb.roots[Configs]),
-		"state", len(sb.roots[State]))
+		"state", len(sb.roots[State]),
+		"input", len(sb.roots[Input]))
 	return sb, nil
 }
 
@@ -337,13 +354,22 @@ func (s *Sandbox) resolve(cat Category, path string) (*os.Root, string, error) {
 //  Write operations
 // ─────────────────────────────────────────────────────────────────────────
 
+// resolveWrite rejects mutations against read-only categories before
+// delegating to resolve.
+func (s *Sandbox) resolveWrite(cat Category, path string) (*os.Root, string, error) {
+	if cat == Input {
+		return nil, "", errors.New("sandbox: input category is read-only")
+	}
+	return s.resolve(cat, path)
+}
+
 // WriteFile writes data to path in the given category.
 //
 // The parent directory is created if necessary. The write is not
 // atomic: readers may see a partial file. For atomic replacement
 // use WriteFileAtomic.
 func (s *Sandbox) WriteFile(cat Category, path string, data []byte) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: write rejected",
 			"category", cat.String(),
@@ -385,7 +411,7 @@ func (s *Sandbox) WriteFile(cat Category, path string, data []byte) error {
 // target, so the final rename stays within one filesystem and is
 // therefore atomic.
 func (s *Sandbox) WriteFileAtomic(cat Category, path string, data []byte) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: atomic write rejected",
 			"category", cat.String(),
@@ -456,7 +482,7 @@ func (s *Sandbox) WriteFileAtomic(cat Category, path string, data []byte) error 
 // WriteStream writes src to path. The parent directory is created
 // if necessary. The write is not atomic.
 func (s *Sandbox) WriteStream(cat Category, path string, src io.Reader) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: stream write rejected",
 			"category", cat.String(),
@@ -504,7 +530,7 @@ func (s *Sandbox) WriteStream(cat Category, path string, src io.Reader) error {
 // atomically renames it into place so readers never observe a
 // partial file and large payloads never need to be buffered in RAM.
 func (s *Sandbox) WriteStreamAtomic(cat Category, path string, src io.Reader) (int64, error) {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: atomic stream write rejected",
 			"category", cat.String(),
@@ -576,7 +602,7 @@ func (s *Sandbox) WriteStreamAtomic(cat Category, path string, src io.Reader) (i
 // MkdirAll creates a directory and any missing parents inside the
 // sandbox.
 func (s *Sandbox) MkdirAll(cat Category, path string, perm os.FileMode) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: mkdir rejected",
 			"category", cat.String(),
@@ -601,7 +627,7 @@ func (s *Sandbox) MkdirAll(cat Category, path string, perm os.FileMode) error {
 
 // Remove deletes path. If path is a directory, it must be empty.
 func (s *Sandbox) Remove(cat Category, path string) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: remove rejected",
 			"category", cat.String(),
@@ -628,7 +654,7 @@ func (s *Sandbox) Remove(cat Category, path string) error {
 // to the root of a category, the operation is refused: removing
 // the root itself would defeat the purpose of the sandbox.
 func (s *Sandbox) RemoveAll(cat Category, path string) error {
-	root, rel, err := s.resolve(cat, path)
+	root, rel, err := s.resolveWrite(cat, path)
 	if err != nil {
 		logging.L.Warn("sandbox: removeall rejected",
 			"category", cat.String(),

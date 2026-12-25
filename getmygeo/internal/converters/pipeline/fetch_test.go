@@ -539,3 +539,47 @@ func TestSniffEdgeCases(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenSandboxedLocal_InputRoot(t *testing.T) {
+	base := t.TempDir()
+	inputDir := filepath.Join(base, "input")
+	if err := os.MkdirAll(inputDir, 0755); err != nil {
+		t.Fatalf("mkdir input: %v", err)
+	}
+	srcPath := filepath.Join(inputDir, "apex.txt")
+	const body = "example.com\n"
+	if err := os.WriteFile(srcPath, []byte(body), 0644); err != nil {
+		t.Fatalf("write input: %v", err)
+	}
+
+	sb, err := sandbox.New(sandbox.Roots{
+		Tmp:   []string{filepath.Join(base, "tmp")},
+		Input: []string{inputDir},
+	})
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer sb.Close()
+
+	rc, err := openSandboxedLocal(sb, srcPath)
+	if err != nil {
+		t.Fatalf("openSandboxedLocal: %v", err)
+	}
+	defer rc.Close()
+
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(got) != body {
+		t.Fatalf("got %q, want %q", string(got), body)
+	}
+
+	if err := sb.WriteFile(sandbox.Input, srcPath, []byte("mutated")); err == nil {
+		t.Fatalf("expected WriteFile on sandbox.Input to fail")
+	}
+	if err := sb.Remove(sandbox.Input, srcPath); err == nil {
+		t.Fatalf("expected Remove on sandbox.Input to fail")
+	}
+}
+

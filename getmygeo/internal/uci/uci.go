@@ -70,6 +70,7 @@ type Config struct {
 	OutputDirs []string
 	ConfigDirs []string
 	StateDirs  []string
+	InputDirs  []string // optional read-only local source directories
 
 	Lists  []List
 	Groups []Group

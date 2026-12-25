@@ -122,6 +122,7 @@ func defaultSections() []SectionSpec {
 				{Key: "path_output_dir", Kind: KindStringList, Path: "OutputDirs"},
 				{Key: "path_configs_dir", Kind: KindStringList, Path: "ConfigDirs"},
 				{Key: "path_state_dir", Kind: KindStringList, Path: "StateDirs"},
+				{Key: "path_input_dir", Kind: KindStringList, Path: "InputDirs"},
 			},
 		},
 		{

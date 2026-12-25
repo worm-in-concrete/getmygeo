@@ -21,6 +21,7 @@ config sandbox 'limits'
 	option path_output_dir '/usr/share/v2ray'
 	option path_configs_dir '/etc/sing-box'
 	option path_state_dir '/var/lib/getmygeo'
+	# option path_input_dir '/etc/getmygeo/input'
 
 config database
 	option name 'discord'

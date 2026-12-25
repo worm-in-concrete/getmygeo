@@ -112,6 +112,14 @@ if (!instance.validators || !Array.isArray(instance.validators.OUTPUT_TYPES) ||
     console.error('instance.validators.OUTPUT_TYPES missing newer formats');
     process.exit(1);
 }
+if (!instance.configValidators || typeof instance.configValidators.validateConfig !== 'function') {
+    console.error('instance.configValidators.validateConfig is not a function');
+    process.exit(1);
+}
+if (!instance.ui || typeof instance.ui.renderConfigPage !== 'function') {
+    console.error('instance.ui.renderConfigPage is not a function');
+    process.exit(1);
+}
 
 console.log('ok: dist/api.js has the LuCI shape');
 console.log('  factory returned: function (class)');
