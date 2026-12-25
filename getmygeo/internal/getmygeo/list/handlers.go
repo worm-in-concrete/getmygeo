@@ -340,59 +340,26 @@ func (h *Handlers) applyList(
 	p SetPayload,
 	isCreate bool,
 ) wireframe.Response {
-	newList := &uci.List{
-		Name:     p.Name,
-		URL:      p.URL,
-		Enabled:  p.Enabled,
-		Type:     p.Type,
-		OutType:  p.OutType,
-		Path:     p.Path,
-		Tag:      p.Tag,
-		Interval: p.Interval,
-		Timezone: p.Timezone,
-		At:       p.At,
+	kind := uci.MutateListSet
+	if isCreate {
+		kind = uci.MutateListCreate
 	}
-
-	newCfg, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
-		if isCreate {
-			if err := cfg.AddList(newList); err != nil {
-				return err
-			}
-		} else {
-			// Preserve advanced fetch and pipeline options configured in
-			// UCI when editing basic fields via list.set.
-			if existing := cfg.FindList(p.Name); existing != nil {
-				newList.Proxy = existing.Proxy
-				newList.UserAgent = existing.UserAgent
-				if len(existing.Headers) > 0 {
-					newList.Headers = append([]string(nil), existing.Headers...)
-				}
-				if len(existing.Sources) > 0 {
-					newList.Sources = append([]string(nil), existing.Sources...)
-				}
-				newList.SelectTag = existing.SelectTag
-				if len(existing.AttrFilter) > 0 {
-					newList.AttrFilter = append([]string(nil), existing.AttrFilter...)
-				}
-				if len(existing.Include) > 0 {
-					newList.Include = append([]string(nil), existing.Include...)
-				}
-				if len(existing.Exclude) > 0 {
-					newList.Exclude = append([]string(nil), existing.Exclude...)
-				}
-				newList.Aggregate = existing.Aggregate
-				newList.SplitMode = existing.SplitMode
-				newList.FormatVersion = existing.FormatVersion
-				newList.FormatTarget = existing.FormatTarget
-			}
-			if err := cfg.ReplaceList(p.Name, newList); err != nil {
-				return err
-			}
-		}
-		// Group membership хранится в Group.Members, не в
-		// самой секции database. SetListGroup убирает из
-		// всех групп и добавляет в указанную (если непусто).
-		return cfg.SetListGroup(newList.Name, p.Group)
+	newCfg, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+		Kind:  kind,
+		Name:  p.Name,
+		Group: p.Group,
+		List: &uci.ListFields{
+			Name:     p.Name,
+			URL:      p.URL,
+			Enabled:  p.Enabled,
+			Type:     p.Type,
+			OutType:  p.OutType,
+			Path:     p.Path,
+			Tag:      p.Tag,
+			Interval: p.Interval,
+			Timezone: p.Timezone,
+			At:       p.At,
+		},
 	})
 	if err != nil {
 		logging.L.WarnContext(ctx, "list: apply failed",
@@ -401,19 +368,19 @@ func (h *Handlers) applyList(
 	}
 
 	if !isCreate {
-		h.app.RemoveInspectIndex(newList.Name)
+		h.app.RemoveInspectIndex(p.Name)
 	}
 
 	op := "set"
 	if isCreate {
 		op = "create"
 	}
-	h.reload(ctx, op, newList.Name)
+	h.reload(ctx, op, p.Name)
 
-	info := h.buildListInfo(newCfg, newList.Name)
+	info := h.buildListInfo(newCfg, p.Name)
 
 	logging.L.InfoContext(ctx, "list: applied",
-		"name", newList.Name,
+		"name", p.Name,
 		"create", isCreate,
 		"group", p.Group,
 		"caller", caller.String(),
@@ -434,8 +401,9 @@ func (h *Handlers) remove(
 	caller wireframe.Caller,
 	p DeletePayload,
 ) wireframe.Response {
-	_, err := h.app.Config.Mutate(func(cfg *uci.Config) error {
-		return cfg.RemoveList(p.Name)
+	_, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+		Kind: uci.MutateListDelete,
+		Name: p.Name,
 	})
 	if err != nil {
 		logging.L.WarnContext(ctx, "list: delete failed",

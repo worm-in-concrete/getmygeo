@@ -10,15 +10,41 @@ start_service() {
 	local memlimit=""
 	local no_drop_privs=""
 	local rpcd_sock=""
+	local logfile=""
+	local daemon_user=""
 	[ -r /etc/default/getmygeo ] && . /etc/default/getmygeo
 	[ -z "$memlimit" ] && memlimit="${GOMEMLIMIT:-}"
 	[ -z "$no_drop_privs" ] && no_drop_privs="${GETMYGEO_NO_DROP_PRIVS:-}"
 	[ -z "$rpcd_sock" ] && rpcd_sock="${GETMYGEO_RPCD_SOCK:-}"
+	[ -z "$logfile" ] && logfile="${GETMYGEO_LOGFILE:-stderr}"
+	[ -z "$daemon_user" ] && daemon_user="${GETMYGEO_USER:-}"
+
+	local privsep=1
+	if [ "$no_drop_privs" = "1" ] || [ "$no_drop_privs" = "true" ]; then
+		privsep=0
+	fi
+
+	if [ "$privsep" = "1" ]; then
+		local run_user="$daemon_user"
+		if [ -z "$run_user" ] && command -v uci >/dev/null 2>&1; then
+			run_user="$(uci -q get getmygeo.@global[0].daemon_user 2>/dev/null || true)"
+		fi
+		[ -z "$run_user" ] && run_user="getmygeo"
+		mkdir -p /tmp/getmygeo /var/lib/getmygeo
+		if id -u "$run_user" >/dev/null 2>&1; then
+			local run_group
+			run_group="$(id -gn "$run_user" 2>/dev/null || echo "$run_user")"
+			chown "$run_user:$run_group" /tmp/getmygeo /var/lib/getmygeo
+		fi
+	fi
 
 	procd_open_instance getmygeo
-	procd_set_param command "$PROG"
-	if [ "$no_drop_privs" = "1" ] || [ "$no_drop_privs" = "true" ]; then
+	procd_set_param command "$PROG" -logfile "$logfile"
+	if [ "$privsep" = "0" ]; then
 		procd_append_param command --no-drop-privs
+	fi
+	if [ -n "$daemon_user" ]; then
+		procd_append_param command --user "$daemon_user"
 	fi
 	if [ -n "$rpcd_sock" ]; then
 		procd_append_param command --rpcd-socket "$rpcd_sock"

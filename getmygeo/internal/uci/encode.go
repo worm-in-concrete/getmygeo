@@ -107,6 +107,12 @@ func writeGlobal(b *bytes.Buffer, cfg *Config) {
 	if cfg.MaxDropPct > 0 && cfg.MaxDropPct != DefaultMaxDropPct {
 		writeOption(b, "max_drop_pct", strconv.Itoa(cfg.MaxDropPct))
 	}
+	if cfg.ChunkMemMB > 0 && cfg.ChunkMemMB != DefaultChunkMemMB {
+		writeOption(b, "chunk_mem_mb", strconv.Itoa(cfg.ChunkMemMB))
+	}
+	if cfg.MaxTmpMB > 0 {
+		writeOption(b, "max_tmp_mb", strconv.Itoa(cfg.MaxTmpMB))
+	}
 
 	b.WriteByte('\n')
 }

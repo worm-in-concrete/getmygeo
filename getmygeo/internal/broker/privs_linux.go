@@ -79,3 +79,21 @@ func setChildCredentials(cmd *exec.Cmd, uid, gid uint32, groups []uint32) {
 func isRoot() bool {
 	return os.Geteuid() == 0
 }
+
+// DupFile returns a close-on-exec duplicate of f suitable for passing to a
+// child process via exec.Cmd.ExtraFiles while the parent keeps using f.
+func DupFile(f *os.File) (*os.File, error) {
+	if f == nil {
+		return nil, nil
+	}
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Dup(int(f.Fd()))
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return nil, fmt.Errorf("broker: dup fd: %w", err)
+	}
+	return os.NewFile(uintptr(fd), f.Name()), nil
+}

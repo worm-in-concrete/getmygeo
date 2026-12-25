@@ -26,7 +26,8 @@ type Broker struct {
 	runner     *HookRunner
 	reloadFn   func() error
 
-	mu sync.Mutex
+	mu    sync.Mutex
+	cfgMu sync.Mutex
 }
 
 // Options configures a Broker.
@@ -139,9 +140,37 @@ func (b *Broker) handleRequest(req Request) Response {
 		}
 		return Response{OK: true, Hooks: b.runner.HookCount()}
 
+	case OpConfigMutate:
+		if req.Mutation == nil {
+			return Response{OK: false, Error: "missing mutation"}
+		}
+		if err := b.handleConfigMutate(*req.Mutation); err != nil {
+			logging.L.Warn("broker: config mutation rejected", "kind", req.Mutation.Kind, "err", err)
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true, Hooks: b.runner.HookCount()}
+
 	default:
 		return Response{OK: false, Error: "unknown operation"}
 	}
+}
+
+func (b *Broker) handleConfigMutate(mut uci.ConfigMutation) error {
+	b.cfgMu.Lock()
+	defer b.cfgMu.Unlock()
+
+	cfg, err := uci.Load(b.configPath)
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+	if err := uci.ApplyMutation(cfg, mut); err != nil {
+		return err
+	}
+	if err := uci.WriteAtomic(b.configPath, uci.Encode(cfg)); err != nil {
+		return err
+	}
+	b.runner.SetHooks(cfg.Hooks)
+	return nil
 }
 
 // SpawnConfig carries the arguments and inherited files for launching the
@@ -151,6 +180,7 @@ type SpawnConfig struct {
 	ChildArgs     []string
 	AdminListener *os.File
 	RpcdListener  *os.File
+	LogFile       *os.File
 }
 
 // RunChild creates a socketpair, spawns the unprivileged child daemon with
@@ -183,12 +213,31 @@ func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
 	cmd := exec.Command(exe, sc.ChildArgs...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Env = append(os.Environ(), "GETMYGEO_BROKER_FD=3")
-	cmd.ExtraFiles = []*os.File{childSock, sc.AdminListener, sc.RpcdListener}
+	extraFiles := []*os.File{childSock, sc.AdminListener, sc.RpcdListener}
+	childEnv := append(os.Environ(),
+		"GETMYGEO_BROKER_FD=3",
+		"GETMYGEO_ADMIN_FD=4",
+		"GETMYGEO_RPCD_FD=5",
+	)
+	if sc.LogFile != nil {
+		extraFiles = append(extraFiles, sc.LogFile)
+		childEnv = append(childEnv, "GETMYGEO_LOG_FD=6")
+	}
+	cmd.Env = childEnv
+	cmd.ExtraFiles = extraFiles
 	setChildCredentials(cmd, uid, gid, groups)
 
 	if err := cmd.Start(); err != nil {
 		childSock.Close()
+		if sc.AdminListener != nil {
+			sc.AdminListener.Close()
+		}
+		if sc.RpcdListener != nil {
+			sc.RpcdListener.Close()
+		}
+		if sc.LogFile != nil {
+			sc.LogFile.Close()
+		}
 		return fmt.Errorf("broker: start child: %w", err)
 	}
 	// Child owns its copies of the inherited descriptors now.
@@ -198,6 +247,9 @@ func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
 	}
 	if sc.RpcdListener != nil {
 		sc.RpcdListener.Close()
+	}
+	if sc.LogFile != nil {
+		sc.LogFile.Close()
 	}
 
 	logging.L.Info("broker: child started",
@@ -313,6 +365,22 @@ func (c *ChildClient) TriggerHook(ctx context.Context, listName, groupName strin
 	}
 	if !resp.OK {
 		return fmt.Errorf("broker hook.trigger: %s", resp.Error)
+	}
+	return nil
+}
+
+// MutateConfig sends a narrow, typed list/group mutation to the root broker
+// so the unprivileged child never needs write permission on the UCI config.
+func (c *ChildClient) MutateConfig(ctx context.Context, mut uci.ConfigMutation) error {
+	resp, err := c.call(ctx, Request{
+		Op:       OpConfigMutate,
+		Mutation: &mut,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("broker config.mutate: %s", resp.Error)
 	}
 	return nil
 }

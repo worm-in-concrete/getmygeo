@@ -24,6 +24,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -378,7 +379,7 @@ func runDaemon() {
 	// Rebuild the logging chain around the loaded config. The old
 	// sink from main is a stderr WriterSink with a no-op Close, so
 	// dropping the reference to it leaks nothing.
-	sink := pickSink()
+	sink, logFile := pickSink()
 	defer sink.Close()
 
 	logging.Init(logging.Options{
@@ -414,7 +415,7 @@ func runDaemon() {
 	// Default mode: root broker opens dual sockets, keeps trusted hook config,
 	// and spawns this binary with --broker-child as the unprivileged user.
 	if !*flagBrokerChild && !*flagNoDropPrivs {
-		runBrokerParent(ctx, cfg)
+		runBrokerParent(ctx, cfg, logFile)
 		return
 	}
 
@@ -429,9 +430,13 @@ func runDaemon() {
 
 	if *flagBrokerChild {
 		var err error
-		brokerClient = broker.OpenChildClientFromFD(3)
+		brokerFD := parseInheritedFD("GETMYGEO_BROKER_FD", 3)
+		adminFD := parseInheritedFD("GETMYGEO_ADMIN_FD", 4)
+		rpcdFD := parseInheritedFD("GETMYGEO_RPCD_FD", 5)
+
+		brokerClient = broker.OpenChildClientFromFD(brokerFD)
 		if brokerClient == nil {
-			logging.L.Error("fatal: missing broker ipc descriptor")
+			logging.L.Error("fatal: missing broker ipc descriptor", "fd", brokerFD)
 			os.Exit(1)
 		}
 		defer brokerClient.Close()
@@ -444,16 +449,16 @@ func runDaemon() {
 			}
 		}
 
-		adminLn, err = socket.NewListenerFromFile(os.NewFile(4, "admin-sock"), socketPath())
+		adminLn, err = socket.NewListenerFromFile(os.NewFile(adminFD, "admin-sock"), socketPath())
 		if err != nil {
-			logging.L.Error("fatal: cannot wrap admin socket fd", "err", err)
+			logging.L.Error("fatal: cannot wrap admin socket fd", "fd", adminFD, "err", err)
 			os.Exit(1)
 		}
 		defer adminLn.Close()
 
-		rpcdLn, err = socket.NewListenerFromFile(os.NewFile(5, "rpcd-sock"), rpcdSocketPath(false))
+		rpcdLn, err = socket.NewListenerFromFile(os.NewFile(rpcdFD, "rpcd-sock"), rpcdSocketPath(false))
 		if err != nil {
-			logging.L.Error("fatal: cannot wrap rpcd socket fd", "err", err)
+			logging.L.Error("fatal: cannot wrap rpcd socket fd", "fd", rpcdFD, "err", err)
 			os.Exit(1)
 		}
 		defer rpcdLn.Close()
@@ -504,6 +509,9 @@ func runDaemon() {
 
 	state := newAppState(configPath(), cfg)
 	state.SetOrch(orchestrator)
+	if brokerClient != nil {
+		state.SetBrokerClient(brokerClient)
+	}
 
 	// The App is the single dependency container every handler
 	// module reads from. Fields are populated once, before any
@@ -583,7 +591,7 @@ func runDaemon() {
 	logging.L.Info("daemon stopped")
 }
 
-func runBrokerParent(ctx context.Context, cfg *uci.Config) {
+func runBrokerParent(ctx context.Context, cfg *uci.Config, logFile *os.File) {
 	userName := *flagUser
 	if userName == "" {
 		userName = cfg.DaemonUser
@@ -612,6 +620,19 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config) {
 		os.Exit(1)
 	}
 
+	childLogArg := *flagLogFile
+	var childLogFile *os.File
+	if logFile != nil {
+		dup, derr := broker.DupFile(logFile)
+		if derr != nil {
+			logging.L.Warn("broker: cannot duplicate log fd for child, falling back to stderr", "err", derr)
+			childLogArg = "stderr"
+		} else {
+			childLogFile = dup
+			childLogArg = "fd"
+		}
+	}
+
 	b := broker.New(broker.Options{
 		ConfigPath: configPath(),
 		User:       userName,
@@ -622,7 +643,7 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config) {
 		"-c", configPath(),
 		"-s", socketPath(),
 		"--rpcd-socket", rpcdSocketPath(false),
-		"-logfile", *flagLogFile,
+		"-logfile", childLogArg,
 		"--broker-child",
 	}
 	if *flagDebug {
@@ -637,6 +658,7 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config) {
 		ChildArgs:     childArgs,
 		AdminListener: adminFile,
 		RpcdListener:  rpcdFile,
+		LogFile:       childLogFile,
 	}); err != nil && ctx.Err() == nil {
 		logging.L.Error("broker: child exited with error", "err", err)
 		os.Exit(1)
@@ -760,8 +782,22 @@ func reloadAll(path string, state *appState, o *orch.Orch, reloadHooks func(*uci
 	return nil
 }
 
-// pickSink selects the logging destination.
-func pickSink() logging.Sink {
+func parseInheritedFD(envName string, fallback uintptr) uintptr {
+	raw := os.Getenv(envName)
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 3 {
+		return fallback
+	}
+	return uintptr(n)
+}
+
+// pickSink selects the logging destination and returns the backing *os.File
+// when logging to a regular file path so the broker can share its descriptor
+// with the unprivileged child without reopening the file.
+func pickSink() (logging.Sink, *os.File) {
 	switch *flagLogFile {
 	case "-":
 		if *flagLogClear {
@@ -771,15 +807,30 @@ func pickSink() logging.Sink {
 		if err != nil {
 			fmt.Fprintf(os.Stderr,
 				"syslog unavailable: %v. Falling back to stderr.\n", err)
-			return logging.NewStderrSink()
+			return logging.NewStderrSink(), nil
 		}
-		return sink
+		return sink, nil
 
 	case "stderr":
 		if *flagLogClear {
 			logging.L.Warn("--clear ignored with --logfile=stderr")
 		}
-		return logging.NewStderrSink()
+		return logging.NewStderrSink(), nil
+
+	case "fd":
+		if !*flagBrokerChild {
+			fmt.Fprintln(os.Stderr,
+				"-logfile fd is only valid with --broker-child. Falling back to stderr.")
+			return logging.NewStderrSink(), nil
+		}
+		fd := parseInheritedFD("GETMYGEO_LOG_FD", 6)
+		f := os.NewFile(fd, "broker-log")
+		if f == nil {
+			fmt.Fprintf(os.Stderr,
+				"invalid inherited log fd %d. Falling back to stderr.\n", fd)
+			return logging.NewStderrSink(), nil
+		}
+		return logging.NewOwnedWriterSink(f), nil
 	}
 
 	flags := os.O_CREATE | os.O_WRONLY
@@ -794,9 +845,9 @@ func pickSink() logging.Sink {
 		fmt.Fprintf(os.Stderr,
 			"cannot open %s: %v. Falling back to stderr.\n",
 			*flagLogFile, err)
-		return logging.NewStderrSink()
+		return logging.NewStderrSink(), nil
 	}
-	return logging.NewOwnedWriterSink(file)
+	return logging.NewOwnedWriterSink(file), file
 }
 
 // pickFormat selects the log format.
@@ -938,6 +989,50 @@ func runCheck() {
 	}
 
 	fmt.Println()
+	fmt.Println("privilege separation:")
+	userName := *flagUser
+	if userName == "" {
+		userName = cfg.DaemonUser
+	}
+	if userName == "" {
+		userName = uci.DefaultDaemonUser
+	}
+	if uid, gid, _, err := broker.LookupUser(userName); err != nil {
+		fmt.Printf("  WARN  daemon_user=%s (%v)\n", userName, err)
+	} else {
+		fmt.Printf("  OK    daemon_user=%s (uid=%d, gid=%d)\n", userName, uid, gid)
+	}
+	if gid, err := broker.LookupGroup("rpcd"); err != nil {
+		fmt.Printf("  WARN  group=rpcd (%v)\n", err)
+	} else {
+		fmt.Printf("  OK    group=rpcd (gid=%d)\n", gid)
+	}
+
+	fmt.Println()
+	fmt.Println("hooks:")
+	hookFailed := false
+	if len(cfg.Hooks) == 0 {
+		fmt.Println("  (none)")
+	}
+	for i := range cfg.Hooks {
+		h := &cfg.Hooks[i]
+		if err := uci.ValidateHook(h); err != nil {
+			hookFailed = true
+			fmt.Printf("  FAIL  %-16s %v\n", h.Name, err)
+			continue
+		}
+		state := "on "
+		if !h.Enabled {
+			state = "off"
+		}
+		action := h.Action
+		if action == "" {
+			action = "reload"
+		}
+		fmt.Printf("  OK    [%s] %-14s type=%-8s action=%s\n", state, h.Name, h.Type, action)
+	}
+
+	fmt.Println()
 	fmt.Println("lists:")
 	for i := range cfg.Lists {
 		l := &cfg.Lists[i]
@@ -954,6 +1049,10 @@ func runCheck() {
 		}
 		fmt.Printf("  [%s] %-16s type=%-6s out=%-5s every=%-20s -> %s\n",
 			state, l.Name, l.Type, l.OutType, when, l.TargetPath(cfg))
+	}
+
+	if hookFailed {
+		os.Exit(1)
 	}
 }
 
