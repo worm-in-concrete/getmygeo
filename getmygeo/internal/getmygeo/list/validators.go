@@ -128,6 +128,42 @@ func ValidateListPayload(_ context.Context, _ wireframe.Caller, p SetPayload) er
 		Timezone: p.Timezone,
 		At:       p.At,
 	}
+	if p.Proxy != nil {
+		l.Proxy = *p.Proxy
+	}
+	if p.UserAgent != nil {
+		l.UserAgent = *p.UserAgent
+	}
+	if p.Headers != nil {
+		l.Headers = *p.Headers
+	}
+	if p.Sources != nil {
+		l.Sources = *p.Sources
+	}
+	if p.SelectTag != nil {
+		l.SelectTag = *p.SelectTag
+	}
+	if p.AttrFilter != nil {
+		l.AttrFilter = *p.AttrFilter
+	}
+	if p.Include != nil {
+		l.Include = *p.Include
+	}
+	if p.Exclude != nil {
+		l.Exclude = *p.Exclude
+	}
+	if p.Aggregate != nil {
+		l.Aggregate = *p.Aggregate
+	}
+	if p.SplitMode != nil {
+		l.SplitMode = *p.SplitMode
+	}
+	if p.FormatVersion != nil {
+		l.FormatVersion = *p.FormatVersion
+	}
+	if p.FormatTarget != nil {
+		l.FormatTarget = *p.FormatTarget
+	}
 	return uci.ValidateList(l)
 }
 

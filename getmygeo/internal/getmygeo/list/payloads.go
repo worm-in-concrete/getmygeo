@@ -77,10 +77,14 @@ type ListStatusResponse struct {
 	FilesPresent int `json:"files_present"`
 	FilesMissing int `json:"files_missing"`
 
-	// LatestMtime is the timestamp of the most recently updated
-	// target file, or zero if none exist. Reported in Unix
+	// LatestMtime is the timestamp of the most recently modified
+	// target file on disk, or zero if none exist. Reported in Unix
 	// seconds, matching the rest of the protocol.
 	LatestMtime int64 `json:"latest_mtime,omitempty"`
+
+	// LatestUpdated is the latest last_updated timestamp recorded in
+	// state.json across configured lists (Unix seconds), or zero.
+	LatestUpdated int64 `json:"latest_updated,omitempty"`
 }
 
 // ─── list.inspect ────────────────────────────────────────────────────────
@@ -172,6 +176,22 @@ type SetPayload struct {
 	Timezone string `json:"timezone,omitempty"`
 	At       string `json:"at,omitempty"`
 	Group    string `json:"group,omitempty"`
+
+	// Optional Phase 2-4 fields. When omitted (nil), list.set preserves
+	// the existing values in UCI for backward compatibility with older
+	// clients. Non-nil values explicitly set or clear the option.
+	Proxy         *string   `json:"proxy,omitempty"`
+	UserAgent     *string   `json:"user_agent,omitempty"`
+	Headers       *[]string `json:"headers,omitempty"`
+	Sources       *[]string `json:"sources,omitempty"`
+	SelectTag     *string   `json:"select_tag,omitempty"`
+	AttrFilter    *[]string `json:"attr_filter,omitempty"`
+	Include       *[]string `json:"include,omitempty"`
+	Exclude       *[]string `json:"exclude,omitempty"`
+	Aggregate     *bool     `json:"aggregate,omitempty"`
+	SplitMode     *string   `json:"split_mode,omitempty"`
+	FormatVersion *int      `json:"format_version,omitempty"`
+	FormatTarget  *string   `json:"format_target,omitempty"`
 }
 
 // SetResponse returns the state of the list after the operation.

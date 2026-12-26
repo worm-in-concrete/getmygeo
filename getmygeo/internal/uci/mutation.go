@@ -19,8 +19,9 @@ const (
 )
 
 // ListFields carries the editable list fields allowed via typed RPC/IPC
-// mutations. Advanced fetch/pipeline options stay owned by root UCI config
-// and are preserved on list.set.
+// mutations. Phase 2-4 options use pointers so legacy clients that omit
+// them preserve existing UCI values on list.set, while non-nil values
+// (including empty strings/slices, false, or 0) explicitly overwrite them.
 type ListFields struct {
 	Name     string `json:"name"`
 	URL      string `json:"url"`
@@ -32,6 +33,19 @@ type ListFields struct {
 	Interval int    `json:"interval,omitempty"`
 	Timezone string `json:"timezone,omitempty"`
 	At       string `json:"at,omitempty"`
+
+	Proxy         *string   `json:"proxy,omitempty"`
+	UserAgent     *string   `json:"user_agent,omitempty"`
+	Headers       *[]string `json:"headers,omitempty"`
+	Sources       *[]string `json:"sources,omitempty"`
+	SelectTag     *string   `json:"select_tag,omitempty"`
+	AttrFilter    *[]string `json:"attr_filter,omitempty"`
+	Include       *[]string `json:"include,omitempty"`
+	Exclude       *[]string `json:"exclude,omitempty"`
+	Aggregate     *bool     `json:"aggregate,omitempty"`
+	SplitMode     *string   `json:"split_mode,omitempty"`
+	FormatVersion *int      `json:"format_version,omitempty"`
+	FormatTarget  *string   `json:"format_target,omitempty"`
 }
 
 // ConfigMutation describes one narrow, schema-validated list or group change.
@@ -78,30 +92,10 @@ func ApplyMutation(cfg *Config, mut ConfigMutation) error {
 			target = newList.Name
 		}
 		if existing := cfg.FindList(target); existing != nil {
-			// Preserve advanced fetch and pipeline options configured in
-			// UCI when editing basic fields via list.set.
-			newList.Proxy = existing.Proxy
-			newList.UserAgent = existing.UserAgent
-			if len(existing.Headers) > 0 {
-				newList.Headers = append([]string(nil), existing.Headers...)
-			}
-			if len(existing.Sources) > 0 {
-				newList.Sources = append([]string(nil), existing.Sources...)
-			}
-			newList.SelectTag = existing.SelectTag
-			if len(existing.AttrFilter) > 0 {
-				newList.AttrFilter = append([]string(nil), existing.AttrFilter...)
-			}
-			if len(existing.Include) > 0 {
-				newList.Include = append([]string(nil), existing.Include...)
-			}
-			if len(existing.Exclude) > 0 {
-				newList.Exclude = append([]string(nil), existing.Exclude...)
-			}
-			newList.Aggregate = existing.Aggregate
-			newList.SplitMode = existing.SplitMode
-			newList.FormatVersion = existing.FormatVersion
-			newList.FormatTarget = existing.FormatTarget
+			// Preserve advanced fetch and pipeline options when omitted
+			// (nil) by the caller, then apply any explicit overrides.
+			copyAdvancedListFields(newList, existing)
+			applyOptionalListFields(newList, mut.List)
 		}
 		if err := cfg.ReplaceList(target, newList); err != nil {
 			return err
@@ -126,7 +120,7 @@ func ApplyMutation(cfg *Config, mut ConfigMutation) error {
 }
 
 func listFromFields(f *ListFields) *List {
-	return &List{
+	l := &List{
 		Name:     f.Name,
 		URL:      f.URL,
 		Enabled:  f.Enabled,
@@ -137,6 +131,69 @@ func listFromFields(f *ListFields) *List {
 		Interval: f.Interval,
 		Timezone: f.Timezone,
 		At:       f.At,
+	}
+	applyOptionalListFields(l, f)
+	return l
+}
+
+func cloneStrings(src []string) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	return append([]string(nil), src...)
+}
+
+func copyAdvancedListFields(dst, src *List) {
+	dst.Proxy = src.Proxy
+	dst.UserAgent = src.UserAgent
+	dst.Headers = cloneStrings(src.Headers)
+	dst.Sources = cloneStrings(src.Sources)
+	dst.SelectTag = src.SelectTag
+	dst.AttrFilter = cloneStrings(src.AttrFilter)
+	dst.Include = cloneStrings(src.Include)
+	dst.Exclude = cloneStrings(src.Exclude)
+	dst.Aggregate = src.Aggregate
+	dst.SplitMode = src.SplitMode
+	dst.FormatVersion = src.FormatVersion
+	dst.FormatTarget = src.FormatTarget
+}
+
+func applyOptionalListFields(dst *List, f *ListFields) {
+	if f.Proxy != nil {
+		dst.Proxy = *f.Proxy
+	}
+	if f.UserAgent != nil {
+		dst.UserAgent = *f.UserAgent
+	}
+	if f.Headers != nil {
+		dst.Headers = cloneStrings(*f.Headers)
+	}
+	if f.Sources != nil {
+		dst.Sources = cloneStrings(*f.Sources)
+	}
+	if f.SelectTag != nil {
+		dst.SelectTag = *f.SelectTag
+	}
+	if f.AttrFilter != nil {
+		dst.AttrFilter = cloneStrings(*f.AttrFilter)
+	}
+	if f.Include != nil {
+		dst.Include = cloneStrings(*f.Include)
+	}
+	if f.Exclude != nil {
+		dst.Exclude = cloneStrings(*f.Exclude)
+	}
+	if f.Aggregate != nil {
+		dst.Aggregate = *f.Aggregate
+	}
+	if f.SplitMode != nil {
+		dst.SplitMode = *f.SplitMode
+	}
+	if f.FormatVersion != nil {
+		dst.FormatVersion = *f.FormatVersion
+	}
+	if f.FormatTarget != nil {
+		dst.FormatTarget = *f.FormatTarget
 	}
 }
 

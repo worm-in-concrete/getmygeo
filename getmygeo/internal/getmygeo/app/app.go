@@ -510,18 +510,77 @@ type ListInfo struct {
 	Mtime  int64 `json:"mtime,omitempty"`
 	Size   int64 `json:"size,omitempty"`
 
-	// OutType is the compiled format: "plain", "dat", or "srs".
-	// Handlers that need to pick a sandbox category for the target
-	// use this to decide between Output and Configs.
+	// OutType is the compiled format (plain, dat, srs, mrs, json,
+	// dnsmasq, nftables, adblock, mihomo). Handlers that need to pick
+	// a sandbox category for the target use this to decide between
+	// Output and Configs.
 	OutType string `json:"output_type,omitempty"`
 
+	// Phase 2-4 per-list options from UCI.
+	Proxy         string   `json:"proxy,omitempty"`
+	UserAgent     string   `json:"user_agent,omitempty"`
+	Headers       []string `json:"headers,omitempty"`
+	Sources       []string `json:"sources,omitempty"`
+	SelectTag     string   `json:"select_tag,omitempty"`
+	AttrFilter    []string `json:"attr_filter,omitempty"`
+	Include       []string `json:"include,omitempty"`
+	Exclude       []string `json:"exclude,omitempty"`
+	Aggregate     bool     `json:"aggregate,omitempty"`
+	SplitMode     string   `json:"split_mode,omitempty"`
+	FormatVersion int      `json:"format_version,omitempty"`
+	FormatTarget  string   `json:"format_target,omitempty"`
+
 	// Metadata from state.json (populated when available).
-	ETag        string `json:"etag,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
-	LastChecked int64  `json:"last_checked,omitempty"`
-	LastUpdated int64  `json:"last_updated,omitempty"`
-	LastError   string `json:"last_error,omitempty"`
-	RecordCount int    `json:"record_count,omitempty"`
+	ETag          string `json:"etag,omitempty"`
+	LastModified  string `json:"last_modified,omitempty"`
+	SHA256        string `json:"sha256,omitempty"`
+	SourceFormat  string `json:"source_format,omitempty"`
+	LastChecked   int64  `json:"last_checked,omitempty"`
+	LastUpdated   int64  `json:"last_updated,omitempty"`
+	LastError     string `json:"last_error,omitempty"`
+	RecordCount   int    `json:"record_count,omitempty"`
+	BaselineCount int    `json:"baseline_count,omitempty"`
+	NotModified   bool   `json:"not_modified,omitempty"`
+}
+
+// ListInfoFromUCI builds a ListInfo snapshot from a UCI List entry so
+// provider.Lists and list.buildListInfo stay in sync.
+func ListInfoFromUCI(cfg *uci.Config, l *uci.List, group string) ListInfo {
+	if l == nil {
+		return ListInfo{}
+	}
+	clone := func(in []string) []string {
+		if len(in) == 0 {
+			return nil
+		}
+		return append([]string(nil), in...)
+	}
+	return ListInfo{
+		Name:          l.Name,
+		Type:          l.Type,
+		Enabled:       l.Enabled,
+		URL:           l.URL,
+		Group:         group,
+		Path:          l.Path,
+		Tag:           l.Tag,
+		Interval:      l.Interval,
+		Timezone:      l.Timezone,
+		At:            l.At,
+		Target:        l.TargetPath(cfg),
+		OutType:       l.OutType,
+		Proxy:         l.Proxy,
+		UserAgent:     l.UserAgent,
+		Headers:       clone(l.Headers),
+		Sources:       clone(l.Sources),
+		SelectTag:     l.SelectTag,
+		AttrFilter:    clone(l.AttrFilter),
+		Include:       clone(l.Include),
+		Exclude:       clone(l.Exclude),
+		Aggregate:     l.Aggregate,
+		SplitMode:     l.SplitMode,
+		FormatVersion: l.FormatVersion,
+		FormatTarget:  l.FormatTarget,
+	}
 }
 
 // GroupInfo describes one configured group and its members.

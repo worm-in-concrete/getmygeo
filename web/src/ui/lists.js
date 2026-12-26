@@ -46,7 +46,7 @@ function renderTile(list) {
         : 'gmg-tile--disabled';
 
     var size = formatSize(list.exists === false ? null : list.size);
-    var mtimeText = formatTs(list.exists === false ? 0 : list.mtime);
+    var mtimeText = formatTs(list.exists === false ? 0 : (list.last_updated || list.mtime));
     var hasMtime = mtimeText !== null;
     var mtime = hasMtime ? mtimeText : _('Never');
     var mtimeClass = hasMtime
@@ -167,7 +167,7 @@ function applyTileMeta(tile, info) {
 
     var mtimeEl = tile.querySelector('.gmg-tile__mtime');
     if (mtimeEl) {
-        var mtimeText = formatTs(info.exists === false ? 0 : info.mtime);
+        var mtimeText = formatTs(info.exists === false ? 0 : (info.last_updated || info.mtime));
         if (mtimeText !== null) {
             mtimeEl.textContent = mtimeText;
             mtimeEl.classList.remove('gmg-tile__mtime--never');

@@ -23,15 +23,7 @@ func (f *fakeConfig) Lists() []app.ListInfo {
 	out := make([]app.ListInfo, 0, len(f.cfg.Lists))
 	for i := range f.cfg.Lists {
 		l := &f.cfg.Lists[i]
-		out = append(out, app.ListInfo{
-			Name:    l.Name,
-			Type:    l.Type,
-			Enabled: l.Enabled,
-			URL:     l.URL,
-			Path:    l.Path,
-			Target:  l.TargetPath(f.cfg),
-			OutType: l.OutType,
-		})
+		out = append(out, app.ListInfoFromUCI(f.cfg, l, ""))
 	}
 	return out
 }
@@ -219,5 +211,168 @@ func TestSet_KeepsArtifactWhenTargetUnchangedOrShared(t *testing.T) {
 	}
 	if _, err := os.Stat(alphaFile); err != nil {
 		t.Fatalf("expected shared artifact %s to remain: %v", alphaFile, err)
+	}
+}
+
+func TestSet_PreservesAndUpdatesPhase6Fields(t *testing.T) {
+	proxyOld := "socks5://127.0.0.1:1080"
+	proxyNew := "http://127.0.0.1:8080"
+	proxyEmpty := ""
+	ua := "custom-ua/1.0"
+	headers := []string{"Authorization: Bearer tok"}
+	emptySlice := []string{}
+	agg := true
+	split := "ip"
+	fver := 2
+	ftarget := "geo_set"
+
+	h, _, _, _, _ := setupListTest(t, []uci.List{
+		{
+			Name:          "adv",
+			URL:           "https://example.com/a.txt",
+			Enabled:       true,
+			Type:          "ip",
+			OutType:       "nftables",
+			Proxy:         proxyOld,
+			UserAgent:     ua,
+			Headers:       headers,
+			Aggregate:     true,
+			SplitMode:     split,
+			FormatVersion: fver,
+			FormatTarget:  ftarget,
+		},
+	})
+
+	// Legacy payload (all Phase 2-4 pointers nil) preserves existing values.
+	resp := h.set(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:    "adv",
+		URL:     "https://example.com/a2.txt",
+		Enabled: true,
+		Type:    "ip",
+		OutType: "nftables",
+	})
+	if !resp.OK {
+		t.Fatalf("legacy list.set failed: %s", resp.Error)
+	}
+	var data SetResponse
+	if err := resp.DecodeData(&data); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if data.List.Proxy != proxyOld || data.List.UserAgent != ua || !data.List.Aggregate ||
+		len(data.List.Headers) != 1 || data.List.FormatVersion != fver || data.List.FormatTarget != ftarget {
+		t.Fatalf("legacy list.set did not preserve advanced fields: %+v", data.List)
+	}
+
+	// Explicit pointers overwrite or clear fields.
+	aggOff := false
+	resp = h.set(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:      "adv",
+		URL:       "https://example.com/a2.txt",
+		Enabled:   true,
+		Type:      "ip",
+		OutType:   "nftables",
+		Proxy:     &proxyNew,
+		Headers:   &emptySlice,
+		Aggregate: &aggOff,
+	})
+	if !resp.OK {
+		t.Fatalf("explicit list.set failed: %s", resp.Error)
+	}
+	data = SetResponse{}
+	if err := resp.DecodeData(&data); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if data.List.Proxy != proxyNew || len(data.List.Headers) != 0 || data.List.Aggregate || data.List.UserAgent != ua {
+		t.Fatalf("explicit list.set mismatch: %+v", data.List)
+	}
+
+	// Clearing proxy explicitly with empty string pointer works.
+	resp = h.set(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:      "adv",
+		URL:       "https://example.com/a2.txt",
+		Enabled:   true,
+		Type:      "ip",
+		OutType:   "nftables",
+		Proxy:     &proxyEmpty,
+		Aggregate: &agg,
+	})
+	if !resp.OK {
+		t.Fatalf("clear proxy list.set failed: %s", resp.Error)
+	}
+	data = SetResponse{}
+	if err := resp.DecodeData(&data); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if data.List.Proxy != "" || !data.List.Aggregate {
+		t.Fatalf("expected cleared proxy and aggregate=true, got %+v", data.List)
+	}
+
+	// Validator rejects invalid Phase 2-4 values.
+	badVer := 9
+	if err := ValidateListPayload(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:          "adv",
+		URL:           "https://example.com/a2.txt",
+		Type:          "ip",
+		OutType:       "nftables",
+		FormatVersion: &badVer,
+	}); err == nil {
+		t.Fatalf("expected ValidateListPayload to reject invalid format_version")
+	}
+}
+
+func TestGetAndStatus_AttachStateMetadata(t *testing.T) {
+	h, _, ms, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "meta",
+			URL:     "https://example.com/m.txt",
+			Enabled: true,
+			Type:    "domain",
+			OutType: "plain",
+		},
+	})
+
+	fp := filepath.Join(outDir, "meta.txt")
+	if err := os.WriteFile(fp, []byte("example.com\n"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	ms.Update("meta", func(e *state.Entry) {
+		e.ETag = `"e1"`
+		e.LastModified = "Wed, 21 Oct 2026 07:28:00 GMT"
+		e.SHA256 = "deadbeef"
+		e.SourceFormat = "geosite"
+		e.LastChecked = 1700000100
+		e.LastUpdated = 1700000050
+		e.RecordCount = 42
+		e.BaselineCount = 40
+		e.NotModified = true
+	})
+
+	resp := h.get(context.Background(), wireframe.Caller{}, ListGetPayload{Name: "meta"})
+	if !resp.OK {
+		t.Fatalf("list.get failed: %s", resp.Error)
+	}
+	var got ListGetResponse
+	if err := resp.DecodeData(&got); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if got.List.LastModified != "Wed, 21 Oct 2026 07:28:00 GMT" ||
+		got.List.SourceFormat != "geosite" ||
+		got.List.RecordCount != 42 ||
+		got.List.BaselineCount != 40 ||
+		!got.List.NotModified ||
+		got.List.LastUpdated != 1700000050 {
+		t.Fatalf("unexpected metadata on list.get: %+v", got.List)
+	}
+
+	sresp := h.status(context.Background(), wireframe.Caller{}, ListStatusPayload{})
+	if !sresp.OK {
+		t.Fatalf("list.status failed: %s", sresp.Error)
+	}
+	var st ListStatusResponse
+	if err := sresp.DecodeData(&st); err != nil {
+		t.Fatalf("DecodeData status: %v", err)
+	}
+	if st.LatestUpdated != 1700000050 {
+		t.Fatalf("LatestUpdated = %d, want 1700000050", st.LatestUpdated)
 	}
 }
