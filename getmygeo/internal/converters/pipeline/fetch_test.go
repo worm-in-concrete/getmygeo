@@ -582,4 +582,3 @@ func TestOpenSandboxedLocal_InputRoot(t *testing.T) {
 		t.Fatalf("expected Remove on sandbox.Input to fail")
 	}
 }
-

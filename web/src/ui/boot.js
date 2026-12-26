@@ -53,12 +53,55 @@ export function createApp({ root, api, actions }) {
         },
     });
 
+    const refreshInflight = new Set();
+
+    function shouldRefreshMeta(event) {
+        if (!event || event.task !== 'list.update' || !event.payload || !event.payload.name) {
+            return false;
+        }
+        var phase = event.payload.phase;
+        if (event.state === 'success') {
+            if (phase === 'deploy') return true;
+            if (phase === 'download' && event.payload.msg === 'not modified') return true;
+        }
+        if (event.state === 'failure' && phase === 'pipeline') {
+            return true;
+        }
+        return false;
+    }
+
+    function refreshListMeta(name) {
+        if (!name || refreshInflight.has(name) || typeof api.call !== 'function') return;
+        refreshInflight.add(name);
+        api.call('list.get', { name: name }).then(function (resp) {
+            if (!resp || resp.ok !== true || !resp.data || !resp.data.list) return;
+            var targets = adapter.sink.match('list.update', { name: name });
+            for (var i = 0; i < targets.length; i++) {
+                targets[i].dispatchEvent(new CustomEvent('gmg:meta', {
+                    bubbles: false,
+                    composed: false,
+                    detail: resp.data.list,
+                }));
+            }
+        }).catch(function (err) {
+            log.warn('boot: list.get refresh failed', name, err);
+        }).then(function () {
+            refreshInflight.delete(name);
+        });
+    }
+
     const poller = createPoller({
         wait: function (sid, t) {
             return api.wait(t);
         },
         onBatch: function (events) {
             engine.handleBatch(events);
+            if (!Array.isArray(events)) return;
+            for (var i = 0; i < events.length; i++) {
+                if (shouldRefreshMeta(events[i])) {
+                    refreshListMeta(events[i].payload.name);
+                }
+            }
         },
         onError: function (err) {
             log.warn('boot: poller error', err);

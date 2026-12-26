@@ -555,4 +555,3 @@ func TestEncode_InputDirsAndMultiPath(t *testing.T) {
 		t.Fatalf("parsed InputDirs = %v", parsed.InputDirs)
 	}
 }
-
