@@ -30,11 +30,39 @@ start_service() {
 			run_user="$(uci -q get getmygeo.@global[0].daemon_user 2>/dev/null || true)"
 		fi
 		[ -z "$run_user" ] && run_user="getmygeo"
-		mkdir -p /tmp/getmygeo /var/lib/getmygeo
+		local run_dirs=""
+		local tmp_dirs=""
+		local state_dirs=""
+		if command -v uci >/dev/null 2>&1; then
+			tmp_dirs="$(uci -q get getmygeo.@sandbox[0].path_tmp_dir 2>/dev/null || true)"
+			state_dirs="$(uci -q get getmygeo.@sandbox[0].path_state_dir 2>/dev/null || true)"
+		fi
+		[ -z "$tmp_dirs" ] && tmp_dirs="/tmp/getmygeo"
+		[ -z "$state_dirs" ] && state_dirs="/var/lib/getmygeo"
+		local run_group=""
 		if id -u "$run_user" >/dev/null 2>&1; then
-			local run_group
 			run_group="$(id -gn "$run_user" 2>/dev/null || echo "$run_user")"
-			chown "$run_user:$run_group" /tmp/getmygeo /var/lib/getmygeo
+		fi
+		local old_ifs="$IFS"
+		IFS=', '
+		for d in $tmp_dirs $state_dirs; do
+			case "$d" in
+				""|"/"|*..*|*[!a-zA-Z0-9_./-]*) continue ;;
+				/*)
+					run_dirs="$run_dirs $d"
+					mkdir -p "$d"
+					if [ -n "$run_group" ]; then
+						chown "$run_user:$run_group" "$d"
+					fi
+					;;
+			esac
+		done
+		IFS="$old_ifs"
+		if [ -z "$run_dirs" ]; then
+			mkdir -p /tmp/getmygeo /var/lib/getmygeo
+			if [ -n "$run_group" ]; then
+				chown "$run_user:$run_group" /tmp/getmygeo /var/lib/getmygeo
+			fi
 		fi
 	fi
 

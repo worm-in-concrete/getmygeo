@@ -1020,7 +1020,7 @@ func runCheck() {
 		fmt.Printf("  OK    daemon_user=%s (uid=%d, gid=%d)\n", userName, uid, gid)
 	}
 	if gid, err := broker.LookupGroup("rpcd"); err != nil {
-		fmt.Printf("  WARN  group=rpcd (%v)\n", err)
+		fmt.Printf("  INFO  group=rpcd not found (%v); OK when rpcd runs as root\n", err)
 	} else {
 		fmt.Printf("  OK    group=rpcd (gid=%d)\n", gid)
 	}
