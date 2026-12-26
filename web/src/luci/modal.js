@@ -17,7 +17,7 @@
 // Поле (spec):
 //   name        — ключ в values
 //   label       — видимый лейбл
-//   kind        — 'text' | 'select' | 'toggle' | 'flag'
+//   kind        — 'text' | 'textarea' | 'select' | 'toggle' | 'flag'
 //   value       — начальное значение
 //   placeholder — для text
 //   readonly    — для text
@@ -74,6 +74,15 @@ function fieldEl(f) {
         if (f.value) input.checked = true;
         inputForDisplay = input;
 
+    } else if (f.kind === 'textarea') {
+        input = E('textarea', {
+            'class': 'cbi-input-textarea gmg-field__textarea',
+            'rows': String(f.rows || 3),
+            'placeholder': f.placeholder || '',
+        }, f.value === undefined || f.value === null ? '' : String(f.value));
+        if (f.readonly) input.readOnly = true;
+        inputForDisplay = input;
+
     } else {
         input = E('input', {
             'type': 'text',
@@ -128,11 +137,25 @@ function open(opts) {
     var allFieldNodes = [];
     var sectionEls = sections.map(function (sec) {
         var fieldNodes = sec.fields.map(fieldEl);
-        allFieldNodes = allFieldNodes.concat(fieldNodes);
-
         var grid = E('div', { 'class': 'gmg-modal__grid' },
             fieldNodes.map(function (fn) { return fn.el; }));
 
+        var sectionEl;
+        if (sec.collapsible) {
+            var detailsAttrs = { 'class': 'gmg-modal__details' };
+            if (!sec.collapsed) detailsAttrs.open = '';
+            sectionEl = E('details', detailsAttrs, [
+                E('summary', {
+                    'class': 'gmg-modal__section-title gmg-modal__section-toggle',
+                }, sec.label || _('Advanced')),
+                grid,
+            ]);
+            fieldNodes.forEach(function (fn) { fn.detailsEl = sectionEl; });
+            allFieldNodes = allFieldNodes.concat(fieldNodes);
+            return E('div', { 'class': 'gmg-modal__section' }, [sectionEl]);
+        }
+
+        allFieldNodes = allFieldNodes.concat(fieldNodes);
         var sectionChildren = [];
         if (sec.label) {
             sectionChildren.push(E('div', {
@@ -162,7 +185,10 @@ function open(opts) {
             var fn = allFieldNodes.find(function (x) {
                 return x.spec.name === k;
             });
-            if (fn) fn.errorEl.textContent = errors[k];
+            if (fn) {
+                fn.errorEl.textContent = errors[k];
+                if (fn.detailsEl) fn.detailsEl.open = true;
+            }
         });
     }
 

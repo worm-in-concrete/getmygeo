@@ -24,6 +24,21 @@ export const OUTPUT_TYPES = [
     'adblock',
     'mihomo',
 ];
+export const SPLIT_MODES = ['domain', 'ip'];
+const PROXY_SCHEMES = ['http:', 'https:', 'socks5:', 'socks5h:'];
+const ATTR_TOKEN_RE = /^@?-?[a-zA-Z0-9._-]+$/;
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+export function parseLines(raw) {
+    if (Array.isArray(raw)) {
+        return raw.map(function (s) { return String(s || '').trim(); }).filter(Boolean);
+    }
+    if (raw === null || raw === undefined) return [];
+    return String(raw)
+        .split(/\r?\n/)
+        .map(function (s) { return s.trim(); })
+        .filter(Boolean);
+}
 
 export function validateName(v) {
     if (!v) return 'required';
@@ -31,8 +46,9 @@ export function validateName(v) {
     return null;
 }
 
-export function validateUrl(v) {
-    if (!v) return 'required';
+export function validateUrl(v, sources) {
+    var hasSources = parseLines(sources).length > 0;
+    if (!v) return hasSources ? null : 'required';
     if (typeof v !== 'string') return 'must be a string';
     // http(s):// или file:// или абсолютный путь.
     if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v) && v.charAt(0) !== '/') {
@@ -109,6 +125,100 @@ export function validatePath(v, roots) {
     return 'must be inside: ' + roots.join(', ');
 }
 
+export function validateProxy(v) {
+    if (!v) return null;
+    if (typeof v !== 'string') return 'must be a string';
+    if (CONTROL_CHAR_RE.test(v)) return 'must not contain control characters';
+    try {
+        var u = new URL(v);
+        if (PROXY_SCHEMES.indexOf(u.protocol) < 0 || !u.host) {
+            return 'must use http://, https://, socks5://, or socks5h:// with host';
+        }
+        return null;
+    } catch (e) {
+        return 'invalid proxy URL';
+    }
+}
+
+export function validateUserAgent(v) {
+    if (!v) return null;
+    if (typeof v !== 'string') return 'must be a string';
+    if (CONTROL_CHAR_RE.test(v)) return 'must not contain control characters';
+    return null;
+}
+
+export function validateHeaders(v) {
+    var items = parseLines(v);
+    for (var i = 0; i < items.length; i++) {
+        var line = items[i];
+        if (CONTROL_CHAR_RE.test(line)) return 'header must not contain control characters';
+        var idx = line.indexOf(':');
+        if (idx <= 0) return 'each header must be "Name: Value"';
+        if (!line.slice(0, idx).trim()) return 'header name is empty';
+    }
+    return null;
+}
+
+export function validateSources(v) {
+    var items = parseLines(v);
+    for (var i = 0; i < items.length; i++) {
+        var err = validateUrl(items[i]);
+        if (err) return 'source ' + (i + 1) + ': ' + err;
+    }
+    return null;
+}
+
+export function validateSelectTag(v) {
+    if (!v) return null;
+    if (typeof v !== 'string') return 'must be a string';
+    if (CONTROL_CHAR_RE.test(v)) return 'must not contain control characters';
+    return null;
+}
+
+export function validateAttrFilter(v) {
+    var items = parseLines(v);
+    for (var i = 0; i < items.length; i++) {
+        if (!ATTR_TOKEN_RE.test(items[i])) {
+            return 'invalid attr token: ' + items[i];
+        }
+    }
+    return null;
+}
+
+export function validateRulesList(v) {
+    var items = parseLines(v);
+    for (var i = 0; i < items.length; i++) {
+        if (CONTROL_CHAR_RE.test(items[i])) {
+            return 'rule must not contain control characters';
+        }
+    }
+    return null;
+}
+
+export function validateSplitMode(v) {
+    if (!v) return null;
+    if (SPLIT_MODES.indexOf(v) < 0) {
+        return 'must be one of: ' + SPLIT_MODES.join(', ');
+    }
+    return null;
+}
+
+export function validateFormatVersion(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = Number(v);
+    if (!Number.isInteger(n) || n < 1 || n > 3) {
+        return 'must be 1, 2, or 3';
+    }
+    return null;
+}
+
+export function validateFormatTarget(v) {
+    if (!v) return null;
+    if (typeof v !== 'string') return 'must be a string';
+    if (CONTROL_CHAR_RE.test(v)) return 'must not contain control characters';
+    return null;
+}
+
 // validateList возвращает {valid, errors: {field: message}}.
 // roots — массив, релевантный output_type (configs для srs,
 // output для остальных). Решает вызывающий — модалка знает
@@ -118,7 +228,7 @@ export function validateList(payload, roots) {
     var e;
 
     if ((e = validateName(payload.name))) errors.name = e;
-    if ((e = validateUrl(payload.url))) errors.url = e;
+    if ((e = validateUrl(payload.url, payload.sources))) errors.url = e;
     if ((e = validateType(payload.type))) errors.type = e;
     if ((e = validateOutputType(payload.output_type))) errors.output_type = e;
     if ((e = validateInterval(payload.interval))) errors.interval = e;
@@ -126,6 +236,17 @@ export function validateList(payload, roots) {
     if ((e = validateAt(payload.at))) errors.at = e;
     if ((e = validateTag(payload.tag))) errors.tag = e;
     if ((e = validatePath(payload.path, roots))) errors.path = e;
+    if ((e = validateProxy(payload.proxy))) errors.proxy = e;
+    if ((e = validateUserAgent(payload.user_agent))) errors.user_agent = e;
+    if ((e = validateHeaders(payload.headers))) errors.headers = e;
+    if ((e = validateSources(payload.sources))) errors.sources = e;
+    if ((e = validateSelectTag(payload.select_tag))) errors.select_tag = e;
+    if ((e = validateAttrFilter(payload.attr_filter))) errors.attr_filter = e;
+    if ((e = validateRulesList(payload.include))) errors.include = e;
+    if ((e = validateRulesList(payload.exclude))) errors.exclude = e;
+    if ((e = validateSplitMode(payload.split_mode))) errors.split_mode = e;
+    if ((e = validateFormatVersion(payload.format_version))) errors.format_version = e;
+    if ((e = validateFormatTarget(payload.format_target))) errors.format_target = e;
 
     return {
         valid: Object.keys(errors).length === 0,

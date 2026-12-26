@@ -105,10 +105,39 @@
     font-size: var(--gmg-font-sm);
 }
 
+.gmg-tile__meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
 .gmg-tile__size {
     font-family: monospace;
     color: var(--gmg-color-muted);
     opacity: 0.85;
+}
+
+.gmg-tile__count {
+    font-family: monospace;
+    color: var(--gmg-color-muted);
+    opacity: 0.7;
+}
+
+.gmg-tile__notmod {
+    font-family: monospace;
+    font-size: 10px;
+    line-height: 1.4;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--gmg-color-ok-bg);
+    color: var(--gmg-color-ok-fg);
+    border: 1px solid var(--gmg-color-ok-border);
+}
+
+.gmg-tile__hidden {
+    display: none;
 }
 
 .gmg-tile__state-date {

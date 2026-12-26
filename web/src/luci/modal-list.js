@@ -39,6 +39,27 @@ function readRoots(outputType) {
         .filter(Boolean);
 }
 
+function hasAdvancedValues(src) {
+    return !!(
+        src.proxy ||
+        src.user_agent ||
+        (Array.isArray(src.headers) && src.headers.length > 0) ||
+        (Array.isArray(src.sources) && src.sources.length > 0) ||
+        src.select_tag ||
+        (Array.isArray(src.attr_filter) && src.attr_filter.length > 0) ||
+        (Array.isArray(src.include) && src.include.length > 0) ||
+        (Array.isArray(src.exclude) && src.exclude.length > 0) ||
+        src.aggregate ||
+        src.split_mode ||
+        src.format_version > 0 ||
+        src.format_target
+    );
+}
+
+function joinLines(arr) {
+    return Array.isArray(arr) ? arr.join('\n') : '';
+}
+
 function buildSections(src) {
     return [
         {
@@ -126,6 +147,121 @@ function buildSections(src) {
                 },
             ],
         },
+        {
+            label: _('Advanced options'),
+            collapsible: true,
+            collapsed: !hasAdvancedValues(src),
+            fields: [
+                {
+                    name: 'proxy',
+                    label: _('Proxy URL'),
+                    kind: 'text',
+                    value: src.proxy || '',
+                    placeholder: 'socks5h://127.0.0.1:1080',
+                },
+                {
+                    name: 'user_agent',
+                    label: _('User-Agent'),
+                    kind: 'text',
+                    value: src.user_agent || '',
+                    placeholder: _('Empty for global default'),
+                },
+                {
+                    name: 'headers',
+                    label: _('HTTP headers'),
+                    kind: 'textarea',
+                    rows: 2,
+                    value: joinLines(src.headers),
+                    placeholder: 'Authorization: Bearer token',
+                    help: _('One "Name: Value" header per line.'),
+                    span: 2,
+                },
+                {
+                    name: 'sources',
+                    label: _('Extra sources'),
+                    kind: 'textarea',
+                    rows: 3,
+                    value: joinLines(src.sources),
+                    placeholder: 'https://example.com/extra.txt',
+                    help: _('One URL or absolute path per line. Merged with URL.'),
+                    span: 2,
+                },
+                {
+                    name: 'select_tag',
+                    label: _('Select tag (.dat)'),
+                    kind: 'text',
+                    value: src.select_tag || '',
+                    placeholder: 'category-ru',
+                },
+                {
+                    name: 'split_mode',
+                    label: _('Split mode'),
+                    kind: 'select',
+                    value: src.split_mode || '',
+                    options: [
+                        { value: '', label: _('Default (all)') },
+                        { value: 'domain', label: _('Domain only') },
+                        { value: 'ip', label: _('IP only') },
+                    ],
+                },
+                {
+                    name: 'format_version',
+                    label: _('Format version'),
+                    kind: 'select',
+                    value: src.format_version > 0 ? String(src.format_version) : '',
+                    options: [
+                        { value: '', label: _('Default') },
+                        { value: '1', label: '1' },
+                        { value: '2', label: '2' },
+                        { value: '3', label: '3' },
+                    ],
+                },
+                {
+                    name: 'format_target',
+                    label: _('Format target'),
+                    kind: 'text',
+                    value: src.format_target || '',
+                    placeholder: _('dnsmasq upstream, nft set, or mihomo behavior'),
+                },
+                {
+                    name: 'aggregate',
+                    label: _('Aggregate CIDRs / dedup domains'),
+                    kind: 'toggle',
+                    value: !!src.aggregate,
+                    span: 2,
+                },
+                {
+                    name: 'attr_filter',
+                    label: _('Attribute filter'),
+                    kind: 'textarea',
+                    rows: 2,
+                    value: joinLines(src.attr_filter),
+                    placeholder: '@cn\n@-ads',
+                    help: _('One attribute token per line (@attr or @-attr).'),
+                    span: 2,
+                },
+                {
+                    name: 'include',
+                    label: _('Include rules'),
+                    kind: 'textarea',
+                    rows: 2,
+                    value: joinLines(src.include),
+                    placeholder: 'domain:example.com',
+                    help: _('One canonical rule per line appended after filtering.'),
+                    span: 2,
+                },
+                {
+                    name: 'exclude',
+                    label: _('Exclude rules'),
+                    kind: 'textarea',
+                    rows: 2,
+                    value: joinLines(src.exclude),
+                    placeholder: 'full:skip.example.com',
+                    help: _('One canonical rule per line removed from the list.'),
+                    span: 2,
+                },
+            ],
+        },
     ];
 }
 
@@ -163,11 +299,12 @@ function open(listOrNull, options) {
 
         onSave: function (values) {
             var intervalRaw = values.interval;
+            var fverRaw = values.format_version;
             var payload = {
                 name: values.name,
                 enabled: !!values.enabled,
                 type: values.type,
-                url: values.url,
+                url: values.url || '',
                 path: values.path || '',
                 tag: values.tag || '',
                 interval: intervalRaw === null || intervalRaw === undefined || intervalRaw === ''
@@ -177,6 +314,20 @@ function open(listOrNull, options) {
                 timezone: src.timezone || '',
                 at: src.at || '',
                 group: groupValue || '',
+                proxy: values.proxy || '',
+                user_agent: values.user_agent || '',
+                headers: V.parseLines(values.headers),
+                sources: V.parseLines(values.sources),
+                select_tag: values.select_tag || '',
+                attr_filter: V.parseLines(values.attr_filter),
+                include: V.parseLines(values.include),
+                exclude: V.parseLines(values.exclude),
+                aggregate: !!values.aggregate,
+                split_mode: values.split_mode || '',
+                format_version: fverRaw === null || fverRaw === undefined || fverRaw === ''
+                    ? 0
+                    : Number(fverRaw),
+                format_target: values.format_target || '',
             };
             var tag = isEdit ? 'list.set' : 'list.create';
             return api.call(tag, payload).then(function (resp) {

@@ -32,6 +32,7 @@
                     "list.all",
                     "list.get",
                     "list.status",
+                    "list.inspect",
                     "list.help",
                     "group.all"
                 ]
@@ -47,7 +48,6 @@
                 "getmygeo": [
                     "daemon.log",
                     "daemon.reload",
-                    "list.inspect",
                     "list.update",
                     "list.update_all",
                     "list.set",

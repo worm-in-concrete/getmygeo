@@ -4,34 +4,40 @@
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [string]$RemoteUser = "root",
+    [string]$RemoteHost = "rt",
+    [string]$Target     = "linux/arm64"
+)
 
 $ErrorActionPreference = "Stop"
 
 # ─────────────────────────────────────────────────────────────────────────
-# Settings
+# Settings (paths relative to this script)
 # ─────────────────────────────────────────────────────────────────────────
-$RemoteUser  = "root"
-$RemoteHost  = "rt"
+$BackendRoot = $PSScriptRoot
 $SSH_Target  = "$RemoteUser@$RemoteHost"
 $ServiceName = "getmygeo"
 $RemotePath  = "/usr/bin/$ServiceName"
+$TargetDir   = $Target.Replace("/", "_")
 
-$Target      = "linux/arm64"
-# Точный путь, куда build.ps1 кладет бинарник
-$LocalBinary = Join-Path -Path $PWD -ChildPath "dist\linux_arm64\$ServiceName"
+$BuildScript = Join-Path -Path $BackendRoot -ChildPath "build.ps1"
+$LocalBinary = Join-Path -Path $BackendRoot -ChildPath "dist\$TargetDir\$ServiceName"
 
 # ─────────────────────────────────────────────────────────────────────────
 # Step 1: Run compilation
 # ─────────────────────────────────────────────────────────────────────────
-Write-Host "=== Starting Build ===" -ForegroundColor Cyan
+Write-Host "=== Starting Build ($Target) ===" -ForegroundColor Cyan
 
-# Вызываем build.ps1 с правильным параметром
-& .\build.ps1 -Target $Target
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "[-] Error: Build stage failed." -ForegroundColor Red
-    exit 1
+Push-Location $BackendRoot
+try {
+    & $BuildScript -TargetList $Target
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[-] Error: Build stage failed." -ForegroundColor Red
+        exit 1
+    }
+} finally {
+    Pop-Location
 }
 
 if (-not (Test-Path $LocalBinary)) {
