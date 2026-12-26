@@ -15,7 +15,9 @@ import { createEngine } from './engine.js';
 import {
     OUTPUT_TYPES,
     parseLines,
+    splitSources,
     validateAttrFilter,
+    validateFormatTarget,
     validateFormatVersion,
     validateHeaders,
     validateInterval,
@@ -1090,6 +1092,39 @@ await test('валидаторы Phase 2–4 принимают валидные
         format_version: '2',
     }, ['/etc/sing-box']);
     assert.equal(res.valid, true);
+});
+
+await test('splitSources и format-specific validateFormatTarget', () => {
+    assert.deepEqual(splitSources(''), { url: '', sources: [] });
+    assert.deepEqual(
+        splitSources('https://example.com/1.txt\n\n/etc/getmygeo/input/2.txt\n'),
+        { url: 'https://example.com/1.txt', sources: ['/etc/getmygeo/input/2.txt'] },
+    );
+
+    assert.equal(validateFormatTarget('domain', 'mrs'), null);
+    assert.equal(validateFormatTarget('ipcidr', 'mrs'), null);
+    assert.ok(validateFormatTarget('classical', 'mrs'));
+
+    assert.equal(validateFormatTarget('classical', 'mihomo'), null);
+    assert.ok(validateFormatTarget('bogus', 'mihomo'));
+
+    assert.equal(validateFormatTarget('vpn_list', 'nftables'), null);
+    assert.ok(validateFormatTarget('1bad-name', 'nftables'));
+
+    assert.equal(validateFormatTarget('server:127.0.0.1#5353', 'dnsmasq'), null);
+    assert.equal(validateFormatTarget('nftset:4#inet#fw#vpn', 'dnsmasq'), null);
+    assert.ok(validateFormatTarget('nftset:', 'dnsmasq'));
+    assert.ok(validateFormatTarget('address:1.2.3.4/24', 'dnsmasq'));
+
+    const badMrs = validateList({
+        name: 'm1',
+        url: 'https://example.com/list.txt',
+        type: 'domain',
+        output_type: 'mrs',
+        format_target: 'classical',
+    }, ['/usr/share/dae']);
+    assert.equal(badMrs.valid, false);
+    assert.ok(badMrs.errors.format_target);
 });
 
 // ─── итог ────────────────────────────────────────────────────────────

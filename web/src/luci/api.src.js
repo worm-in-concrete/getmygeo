@@ -72,28 +72,18 @@ function normalizeCall(promise, tag) {
 export default function make(rpc, baseclass) {
     var declCache = {};
 
-    // declare принимает опциональный options. timeout (секунды) —
-    // XHR-таймаут для rpc.declare. LuCI-дефолт слишком близок к
-    // нашему poll-интервалу: если сервер держит соединение 10s,
-    // а клиент сдаётся тоже через 10s, получается гонка на
-    // миллисекундах, которую клиент всегда проигрывает.
-    //
-    // event.wait идёт с timeout=30s: сервер всё равно вернётся
-    // раньше — либо по своему max (25s), либо по запрошенному
-    // poll-timeout (10s по умолчанию).
-    function declare(tag, params, options) {
+    // LuCI rpc.declare не поддерживает переопределение XHR-таймаута
+    // на уровне отдельного вызова — используется общий таймаут L.Request
+    // (~10s). Поэтому event.wait ниже ограничивается 6 секундами.
+    function declare(tag, params) {
         var key = tag + ':' + (params || []).join(',');
         if (!declCache[key]) {
-            var spec = {
+            declCache[key] = rpc.declare({
                 object: 'getmygeo',
                 method: tag,
                 params: params || [],
                 expect: {},
-            };
-            if (options && options.timeout) {
-                spec.timeout = options.timeout;
-            }
-            declCache[key] = rpc.declare(spec);
+            });
         }
         return declCache[key];
     }
@@ -163,10 +153,9 @@ export default function make(rpc, baseclass) {
         },
 
         wait: function (timeout) {
-            var fn = declare('event.wait', ['session_id', 'timeout'], {
-                timeout: 30,
-            });
-            return normalizeCall(fn(sessionID(), timeout), 'event.wait')
+            var fn = declare('event.wait', ['session_id', 'timeout']);
+            var capped = Math.max(1, Math.min(Number(timeout) || 5, 6));
+            return normalizeCall(fn(sessionID(), capped), 'event.wait')
                 .then(function (resp) {
                     // rpc.declare резолвит в тело ответа ubus целиком:
                     // {ok: bool, data: {...}} при успехе. Полезная часть —

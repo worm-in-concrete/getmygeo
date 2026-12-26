@@ -17,7 +17,7 @@ import { decode } from './envelope.js';
 
 const DEFAULT_MIN_BACKOFF = 1000;
 const DEFAULT_MAX_BACKOFF = 16000;
-const DEFAULT_TIMEOUT_SECONDS = 10;
+const DEFAULT_TIMEOUT_SECONDS = 5;
 
 /**
  * createPoller returns a poller that runs the long-poll loop.
@@ -39,7 +39,7 @@ const DEFAULT_TIMEOUT_SECONDS = 10;
  *   onError    — (err) → void
  *                Called on every transport failure. Optional.
  *
- *   timeout    — number of seconds to pass to wait. Default 10.
+ *   timeout    — number of seconds to pass to wait. Default 5.
  *   minBackoff — initial delay after a failure, in milliseconds.
  *   maxBackoff — ceiling for the exponential backoff.
  *

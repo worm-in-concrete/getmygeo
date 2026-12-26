@@ -25,8 +25,11 @@ export const OUTPUT_TYPES = [
     'mihomo',
 ];
 export const SPLIT_MODES = ['domain', 'ip'];
+export const MRS_BEHAVIORS = ['domain', 'ipcidr'];
+export const MIHOMO_BEHAVIORS = ['domain', 'ipcidr', 'classical'];
 const PROXY_SCHEMES = ['http:', 'https:', 'socks5:', 'socks5h:'];
 const ATTR_TOKEN_RE = /^@?-?[a-zA-Z0-9._-]+$/;
+const NFT_SET_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 
 export function parseLines(raw) {
@@ -38,6 +41,16 @@ export function parseLines(raw) {
         .split(/\r?\n/)
         .map(function (s) { return s.trim(); })
         .filter(Boolean);
+}
+
+// splitSources разносит единое поле Sources на основной url (первая строка)
+// и дополнительные sources (остальные строки) для совместимости с UCI/RPC.
+export function splitSources(raw) {
+    var lines = parseLines(raw);
+    return {
+        url: lines[0] || '',
+        sources: lines.slice(1),
+    };
 }
 
 export function validateName(v) {
@@ -212,10 +225,40 @@ export function validateFormatVersion(v) {
     return null;
 }
 
-export function validateFormatTarget(v) {
+export function validateFormatTarget(v, outputType) {
     if (!v) return null;
     if (typeof v !== 'string') return 'must be a string';
     if (CONTROL_CHAR_RE.test(v)) return 'must not contain control characters';
+    var s = v.trim();
+    if (!s) return null;
+    if (outputType === 'mrs') {
+        if (MRS_BEHAVIORS.indexOf(s) < 0) {
+            return 'must be one of: ' + MRS_BEHAVIORS.join(', ');
+        }
+    } else if (outputType === 'mihomo') {
+        if (MIHOMO_BEHAVIORS.indexOf(s) < 0) {
+            return 'must be one of: ' + MIHOMO_BEHAVIORS.join(', ');
+        }
+    } else if (outputType === 'nftables') {
+        if (!NFT_SET_NAME_RE.test(s)) {
+            return 'letters, digits, underscore; must start with letter or underscore (1–64 chars)';
+        }
+    } else if (outputType === 'dnsmasq') {
+        var colonIdx = s.indexOf(':');
+        var target = s;
+        if (colonIdx > 0) {
+            var dir = s.slice(0, colonIdx).trim().toLowerCase();
+            if (dir === 'server' || dir === 'address' || dir === 'nftset' || dir === 'ipset') {
+                target = s.slice(colonIdx + 1).trim();
+                if ((dir === 'nftset' || dir === 'ipset') && !target) {
+                    return 'target is required for ' + dir;
+                }
+            }
+        }
+        if (target.indexOf('/') >= 0) {
+            return 'target must not contain "/"';
+        }
+    }
     return null;
 }
 
@@ -246,7 +289,7 @@ export function validateList(payload, roots) {
     if ((e = validateRulesList(payload.exclude))) errors.exclude = e;
     if ((e = validateSplitMode(payload.split_mode))) errors.split_mode = e;
     if ((e = validateFormatVersion(payload.format_version))) errors.format_version = e;
-    if ((e = validateFormatTarget(payload.format_target))) errors.format_target = e;
+    if ((e = validateFormatTarget(payload.format_target, payload.output_type))) errors.format_target = e;
 
     return {
         valid: Object.keys(errors).length === 0,
