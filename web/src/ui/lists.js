@@ -45,8 +45,8 @@ function renderTile(list) {
         ? 'gmg-tile--enabled'
         : 'gmg-tile--disabled';
 
-    var size = formatSize(list.size);
-    var mtimeText = formatTs(list.mtime);
+    var size = formatSize(list.exists === false ? null : list.size);
+    var mtimeText = formatTs(list.exists === false ? 0 : list.mtime);
     var hasMtime = mtimeText !== null;
     var mtime = hasMtime ? mtimeText : _('Never');
     var mtimeClass = hasMtime
@@ -97,6 +97,9 @@ function renderTile(list) {
     ]);
 
     tile.addEventListener('gmg:event', onTileEvent);
+    tile.addEventListener('gmg:meta', function (ev) {
+        applyTileMeta(tile, ev.detail);
+    });
     tile.addEventListener('gmg:error', function () {
         flashTile(tile, false);
     });
@@ -150,6 +153,45 @@ function onTileEvent(ev) {
         flashTile(el, true);
     } else if (event.state === 'failure') {
         flashTile(el, false);
+    }
+}
+
+function applyTileMeta(tile, info) {
+    if (!tile || !info || typeof info !== 'object') return;
+
+    var sizeEl = tile.querySelector('.gmg-tile__size');
+    if (sizeEl) {
+        var sizeVal = info.exists === false ? null : info.size;
+        sizeEl.textContent = formatSize(sizeVal);
+    }
+
+    var mtimeEl = tile.querySelector('.gmg-tile__mtime');
+    if (mtimeEl) {
+        var mtimeText = formatTs(info.exists === false ? 0 : info.mtime);
+        if (mtimeText !== null) {
+            mtimeEl.textContent = mtimeText;
+            mtimeEl.classList.remove('gmg-tile__mtime--never');
+        } else {
+            mtimeEl.textContent = _('Never');
+            mtimeEl.classList.add('gmg-tile__mtime--never');
+        }
+    }
+
+    if (typeof info.enabled === 'boolean') {
+        tile.classList.toggle('gmg-tile--enabled', info.enabled);
+        tile.classList.toggle('gmg-tile--disabled', !info.enabled);
+        var stateEl = tile.querySelector('.gmg-tile__state');
+        if (stateEl) {
+            stateEl.classList.toggle('gmg-tile__state--on', info.enabled);
+            stateEl.classList.toggle('gmg-tile__state--off', !info.enabled);
+            stateEl.textContent = info.enabled ? _('Active') : _('Disabled');
+        }
+    }
+
+    var values = tile.querySelectorAll('.gmg-tile__value');
+    if (values.length >= 2) {
+        if (info.url !== undefined) values[0].textContent = info.url || '—';
+        if (info.target !== undefined) values[1].textContent = info.target || '—';
     }
 }
 

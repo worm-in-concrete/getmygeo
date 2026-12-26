@@ -1,0 +1,166 @@
+/* Страница настроек (Configuration). */
+
+.gmg-config__meta {
+    font-size: var(--gmg-font-md);
+    color: var(--gmg-color-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+.gmg-config__meta--err {
+    color: var(--gmg-color-err-fg);
+}
+
+.gmg-config__status {
+    padding: 10px 14px;
+    border-radius: var(--gmg-radius-md);
+    font-size: var(--gmg-font-md);
+    margin-bottom: var(--gmg-gap-lg);
+    border: 1px solid transparent;
+}
+
+.gmg-config__status--ok {
+    background: var(--gmg-color-ok-bg);
+    color: var(--gmg-color-ok-fg);
+    border-color: var(--gmg-color-ok-border);
+}
+
+.gmg-config__status--err {
+    background: var(--gmg-color-err-bg);
+    color: var(--gmg-color-err-fg);
+    border-color: var(--gmg-color-err-border);
+}
+
+.gmg-config__status--warn {
+    background: var(--gmg-color-warn-bg);
+    color: var(--gmg-color-warn-fg);
+    border-color: rgba(255, 193, 7, 0.45);
+}
+
+.gmg-config__card {
+    background: var(--gmg-color-panel);
+    border: 1px solid var(--border-color, #333);
+    border-radius: var(--gmg-radius-lg);
+    padding: var(--gmg-gap-lg);
+}
+
+.gmg-config__note {
+    margin: 0 0 var(--gmg-gap-lg) 0;
+    font-size: 12px;
+    color: var(--gmg-color-muted);
+    line-height: 1.45;
+}
+
+.gmg-config__toggles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--gmg-gap-md) var(--gmg-gap-lg);
+    padding-bottom: var(--gmg-gap-lg);
+    margin-bottom: var(--gmg-gap-lg);
+    border-bottom: 1px solid var(--border-color, #333);
+}
+
+.gmg-config__grid {
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.gmg-config__paths {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-lg);
+}
+
+/* ─── Редактор списка путей sandbox ───────────────────────── */
+
+.gmg-path-editor__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gmg-gap-sm);
+    margin-bottom: var(--gmg-gap-xs);
+}
+
+.gmg-path-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-sm);
+}
+
+.gmg-path-list__empty {
+    font-size: 12px;
+    color: var(--gmg-color-muted);
+    opacity: 0.7;
+    padding: 6px 0;
+}
+
+.gmg-path-row {
+    display: flex;
+    align-items: center;
+    gap: var(--gmg-gap-sm);
+}
+
+.gmg-path-row__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.gmg-path-row__del {
+    flex: 0 0 auto;
+    min-width: 34px;
+    height: 34px;
+    padding: 0 8px;
+}
+
+/* ─── Карточки хуков ──────────────────────────────────────── */
+
+.gmg-hooks-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-md);
+}
+
+.gmg-hook-card {
+    border: 1px solid var(--border-color, #333);
+    border-radius: var(--gmg-radius-md);
+    padding: var(--gmg-gap-md) var(--gmg-gap-lg);
+    background: rgba(255, 255, 255, 0.015);
+}
+
+.gmg-hook-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gmg-gap-sm);
+    margin-bottom: var(--gmg-gap-md);
+    padding-bottom: var(--gmg-gap-sm);
+    border-bottom: 1px solid var(--border-color, #333);
+}
+
+.gmg-hook-card__title {
+    font-size: var(--gmg-font-md);
+    font-weight: 600;
+    opacity: 0.9;
+}
+
+/* ─── Нижняя панель действий ──────────────────────────────── */
+
+.gmg-config__actions {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    gap: var(--gmg-gap-sm);
+    margin-top: var(--gmg-gap-xl);
+    padding-top: var(--gmg-gap-lg);
+    border-top: 1px solid var(--border-color, #333);
+}
+
+@media (max-width: 640px) {
+    .gmg-config__actions {
+        flex-wrap: wrap;
+        justify-content: stretch;
+    }
+
+    .gmg-config__actions .gmg-btn {
+        flex: 1 1 auto;
+    }
+}

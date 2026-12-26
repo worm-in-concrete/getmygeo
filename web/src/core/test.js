@@ -19,6 +19,18 @@ import {
     validatePath,
 } from './list-validators.js';
 import { planGroupOps } from './groups.js';
+import {
+    parsePathList,
+    serializePathList,
+    parseTokenList,
+    validateGlobal,
+    validateSandbox,
+    validateHook,
+    validateConfig,
+    hasRestartRequiredChanges,
+    DEFAULT_GLOBAL,
+    DEFAULT_SANDBOX,
+} from './config-validators.js';
 
 // ─── мини-runner ──────────────────────────────────────────────────────
 
@@ -938,6 +950,100 @@ await test('перенос из удалённой группы в переим�
     assert.equal(ops[2].payload.group, 'dst');
     assert.equal(ops[2].payload.enabled, false);
     assert.equal(ops[2].payload.type, 'domain');
+});
+
+// ─── config-validators ───────────────────────────────────────────────
+
+section('config-validators');
+
+await test('parsePathList поддерживает запятые, переносы и массивы', () => {
+    assert.deepEqual(
+        parsePathList('/usr/share/v2ray/, /etc/dae'),
+        ['/usr/share/v2ray', '/etc/dae'],
+    );
+    assert.deepEqual(
+        parsePathList(['/etc/getmygeo/input/', '/opt/lists\n/srv/geo']),
+        ['/etc/getmygeo/input', '/opt/lists', '/srv/geo'],
+    );
+    assert.equal(serializePathList(['/a/', '/b']), '/a,/b');
+    assert.deepEqual(parseTokenList('a, b\nc'), ['a', 'b', 'c']);
+});
+
+await test('validateGlobal принимает дефолты и ловит неверные поля', () => {
+    assert.deepEqual(validateGlobal(DEFAULT_GLOBAL), {});
+    const errs = validateGlobal({
+        ...DEFAULT_GLOBAL,
+        update_interval: 0,
+        retries: 11,
+        max_drop_pct: 100,
+        proxy: 'bad-proxy',
+        timezone: 'No/SuchZone',
+    });
+    assert.ok(errs.update_interval);
+    assert.ok(errs.retries);
+    assert.ok(errs.max_drop_pct);
+    assert.ok(errs.proxy);
+    assert.ok(errs.timezone);
+});
+
+await test('validateSandbox требует обязательные пути и разрешает пустой input', () => {
+    assert.deepEqual(validateSandbox(DEFAULT_SANDBOX), {});
+    const errs = validateSandbox({
+        path_output_dir: [],
+        path_configs_dir: ['relative/path'],
+        path_input_dir: ['/etc/getmygeo/../secret'],
+        path_tmp_dir: ['/tmp/a,b'],
+        path_state_dir: ['/var/lib/getmygeo'],
+    });
+    assert.ok(errs.path_output_dir);
+    assert.ok(errs.path_configs_dir);
+    assert.ok(errs.path_input_dir);
+    assert.ok(errs.path_tmp_dir);
+    assert.equal(errs.path_state_dir, undefined);
+});
+
+await test('validateHook проверяет service, dae, shell и script', () => {
+    assert.deepEqual(validateHook({
+        name: 'reload_dns', enabled: true, type: 'service', target: 'dnsmasq', action: 'reload', debounce: 3,
+    }), {});
+    assert.ok(validateHook({
+        name: 'bad_dae', enabled: true, type: 'dae', action: 'stop', debounce: 0,
+    }).action);
+    assert.ok(validateHook({
+        name: 'bad_shell', enabled: true, type: 'shell', command: '   ', debounce: 0,
+    }).command);
+    assert.ok(validateHook({
+        name: 'bad_script', enabled: true, type: 'script', target: '', debounce: 0,
+    }).target);
+});
+
+await test('validateConfig ловит дублирующиеся имена хуков', () => {
+    const res = validateConfig({
+        global: DEFAULT_GLOBAL,
+        sandbox: DEFAULT_SANDBOX,
+        hooks: [
+            { name: 'h1', type: 'dae', action: 'reload', debounce: 1 },
+            { name: 'h1', type: 'dae', action: 'restart', debounce: 1 },
+        ],
+    });
+    assert.equal(res.valid, false);
+    assert.equal(res.errors.hooks[1].name, 'duplicate hook name');
+});
+
+await test('hasRestartRequiredChanges реагирует только на daemon_user и sandbox', () => {
+    const base = { global: { ...DEFAULT_GLOBAL }, sandbox: { ...DEFAULT_SANDBOX } };
+    assert.equal(hasRestartRequiredChanges(base, {
+        global: { ...DEFAULT_GLOBAL, debug: true, update_interval: 60 },
+        sandbox: { ...DEFAULT_SANDBOX },
+    }), false);
+    assert.equal(hasRestartRequiredChanges(base, {
+        global: { ...DEFAULT_GLOBAL, daemon_user: 'nobody' },
+        sandbox: { ...DEFAULT_SANDBOX },
+    }), true);
+    assert.equal(hasRestartRequiredChanges(base, {
+        global: { ...DEFAULT_GLOBAL },
+        sandbox: { ...DEFAULT_SANDBOX, path_input_dir: ['/etc/getmygeo/input'] },
+    }), true);
 });
 
 // ─── итог ────────────────────────────────────────────────────────────

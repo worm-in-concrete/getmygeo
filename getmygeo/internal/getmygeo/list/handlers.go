@@ -340,6 +340,17 @@ func (h *Handlers) applyList(
 	p SetPayload,
 	isCreate bool,
 ) wireframe.Response {
+	var oldTarget, oldOutType string
+	if !isCreate {
+		for _, l := range h.app.Config.Lists() {
+			if l.Name == p.Name {
+				oldTarget = l.Target
+				oldOutType = l.OutType
+				break
+			}
+		}
+	}
+
 	kind := uci.MutateListSet
 	if isCreate {
 		kind = uci.MutateListCreate
@@ -369,6 +380,7 @@ func (h *Handlers) applyList(
 
 	if !isCreate {
 		h.app.RemoveInspectIndex(p.Name)
+		h.cleanupStaleTarget(ctx, newCfg, p.Name, oldOutType, oldTarget)
 	}
 
 	op := "set"
@@ -438,6 +450,60 @@ func (h *Handlers) remove(
 // ─────────────────────────────────────────────────────────────────────────
 //  Helpers
 // ─────────────────────────────────────────────────────────────────────────
+
+// cleanupStaleTarget removes the previously compiled artifact when list.set
+// moves a list to a different target path or sandbox category (for example
+// changing output_type from "dat" to "srs"). It skips deletion when another
+// list still targets the same path.
+func (h *Handlers) cleanupStaleTarget(
+	ctx context.Context,
+	newCfg *uci.Config,
+	name, oldOutType, oldTarget string,
+) {
+	nl := newCfg.FindList(name)
+	if nl == nil || oldTarget == "" {
+		return
+	}
+	newTarget := nl.TargetPath(newCfg)
+	oldIsSRS := oldOutType == "srs"
+	newIsSRS := nl.OutType == "srs"
+	if oldTarget == newTarget && oldIsSRS == newIsSRS {
+		return
+	}
+
+	for i := range newCfg.Lists {
+		other := &newCfg.Lists[i]
+		if other.Name == name {
+			continue
+		}
+		if other.TargetPath(newCfg) == oldTarget && (other.OutType == "srs") == oldIsSRS {
+			logging.L.DebugContext(ctx, "list: keeping old target still referenced by another list",
+				"list", name, "other", other.Name, "path", oldTarget)
+			return
+		}
+	}
+
+	if err := h.app.RemoveTargetFile(oldOutType, oldTarget); err != nil {
+		logging.L.WarnContext(ctx, "list: stale target remove failed",
+			"list", name, "path", oldTarget, "err", err)
+	} else {
+		logging.L.InfoContext(ctx, "list: removed stale target",
+			"list", name, "old_path", oldTarget, "new_path", newTarget)
+	}
+
+	if h.app.Orch != nil {
+		if ms := h.app.Orch.MetaStore(); ms != nil {
+			ms.Delete(name)
+			_ = h.app.Orch.WithEnvironment(func(env *orch.Environment) error {
+				if err := ms.Save(env.Sandbox); err != nil {
+					logging.L.WarnContext(ctx, "list: state save failed after target change",
+						"name", name, "err", err)
+				}
+				return nil
+			})
+		}
+	}
+}
 
 // reload запускает перечитывание конфига демоном. Ошибка
 // логируется, но не возвращается: запись уже на диске,

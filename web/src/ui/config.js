@@ -1,0 +1,709 @@
+// ui/config.js — страница настроек getmygeo (чистый DOM через h()).
+//
+// Не знает про LuCI, ubus и UCI. Вся работа с хранилищем
+// передаётся снаружи через колбэки onSave / onReset.
+
+import { h } from './h.js';
+import {
+    DEFAULT_GLOBAL,
+    DEFAULT_SANDBOX,
+    HOOK_TYPES,
+    HOOK_ACTIONS,
+    DAE_HOOK_ACTIONS,
+    parsePathList,
+    parseTokenList,
+    validateConfig,
+} from '../core/config-validators.js';
+
+function tr(s) {
+    return typeof _ === 'function' ? _(s) : s;
+}
+
+function cloneState(data) {
+    var g = Object.assign({}, DEFAULT_GLOBAL, (data && data.global) || {});
+    var sbSrc = (data && data.sandbox) || {};
+    var sb = {};
+    Object.keys(DEFAULT_SANDBOX).forEach(function (k) {
+        var parsed = parsePathList(sbSrc[k]);
+        sb[k] = parsed.length > 0 ? parsed : DEFAULT_SANDBOX[k].slice();
+    });
+    var hooks = Array.isArray(data && data.hooks)
+        ? data.hooks.map(function (hk) {
+            return {
+                section: hk.section || null,
+                name: hk.name || '',
+                enabled: hk.enabled !== false,
+                type: hk.type || 'service',
+                target: hk.target || '',
+                action: hk.action || 'reload',
+                command: hk.command || '',
+                debounce: hk.debounce === undefined || hk.debounce === null ? 3 : hk.debounce,
+                list: parseTokenList(hk.list),
+                group: parseTokenList(hk.group),
+            };
+        })
+        : [];
+    return { global: g, sandbox: sb, hooks: hooks };
+}
+
+function formatMetaSummary(version, versionError) {
+    if (versionError) {
+        return {
+            text: tr('Daemon unavailable: ') + versionError,
+            isError: true,
+        };
+    }
+    var d = version && version.data ? version.data : version;
+    if (!d || typeof d !== 'object') {
+        return { text: '', isError: false };
+    }
+    var parts = [];
+    if (d.version) parts.push('v' + d.version);
+    if (d.go) parts.push(d.go);
+    if (d.os && d.arch) parts.push(d.os + '/' + d.arch);
+    return { text: parts.join(' · '), isError: false };
+}
+
+function makeToggleField(label, checked, help, onChange) {
+    var input = h('input', {
+        'type': 'checkbox',
+        'onchange': function () { onChange(!!input.checked); },
+    });
+    input.checked = !!checked;
+    var errEl = h('div', { 'class': 'gmg-field__error' });
+    var el = h('div', { 'class': 'gmg-field' }, [
+        h('label', { 'class': 'gmg-field__label' }, label),
+        h('div', { 'class': 'gmg-toggle-wrap' }, [
+            h('label', { 'class': 'gmg-toggle' }, [
+                input,
+                h('span', { 'class': 'gmg-toggle__slider' }),
+            ]),
+        ]),
+        help ? h('div', { 'class': 'gmg-field__help' }, help) : null,
+        errEl,
+    ]);
+    return { el: el, input: input, errEl: errEl };
+}
+
+function makeTextField(opts) {
+    var input = h('input', {
+        'type': opts.type || 'text',
+        'class': 'cbi-input-text gmg-field__input',
+        'value': opts.value === undefined || opts.value === null ? '' : String(opts.value),
+        'placeholder': opts.placeholder || '',
+        'min': opts.min !== undefined ? String(opts.min) : null,
+        'max': opts.max !== undefined ? String(opts.max) : null,
+        'step': opts.type === 'number' ? '1' : null,
+        'oninput': function () {
+            if (opts.onInput) opts.onInput(input.value);
+        },
+    });
+    var errEl = h('div', { 'class': 'gmg-field__error' });
+    var el = h('div', {
+        'class': 'gmg-field' + (opts.full ? ' gmg-field--full' : ''),
+    }, [
+        h('label', { 'class': 'gmg-field__label' }, opts.label),
+        input,
+        opts.help ? h('div', { 'class': 'gmg-field__help' }, opts.help) : null,
+        errEl,
+    ]);
+    return { el: el, input: input, errEl: errEl };
+}
+
+function makeSelectField(opts) {
+    var select = h('select', {
+        'class': 'cbi-input-select gmg-field__input',
+        'onchange': function () {
+            if (opts.onChange) opts.onChange(select.value);
+        },
+    }, (opts.options || []).map(function (o) {
+        var opt = h('option', { 'value': o.value }, o.label);
+        if (String(o.value) === String(opts.value)) opt.selected = true;
+        return opt;
+    }));
+    var errEl = h('div', { 'class': 'gmg-field__error' });
+    var el = h('div', { 'class': 'gmg-field' }, [
+        h('label', { 'class': 'gmg-field__label' }, opts.label),
+        select,
+        opts.help ? h('div', { 'class': 'gmg-field__help' }, opts.help) : null,
+        errEl,
+    ]);
+    return { el: el, input: select, errEl: errEl };
+}
+
+function makePathListEditor(opts) {
+    var listEl = h('div', { 'class': 'gmg-path-list' });
+    var errEl = h('div', { 'class': 'gmg-field__error' });
+    var values = opts.values.slice();
+
+    function sync() {
+        opts.onChange(values.slice());
+    }
+
+    function renderRows() {
+        listEl.innerHTML = '';
+        if (values.length === 0) {
+            listEl.appendChild(
+                h('div', { 'class': 'gmg-path-list__empty' }, opts.emptyText || tr('No directories configured'))
+            );
+            return;
+        }
+        values.forEach(function (val, idx) {
+            var input = h('input', {
+                'type': 'text',
+                'class': 'cbi-input-text gmg-field__input gmg-path-row__input',
+                'value': val,
+                'placeholder': opts.placeholder || '/path/to/dir',
+                'oninput': function () {
+                    values[idx] = input.value;
+                    sync();
+                },
+            });
+            var removeBtn = h('button', {
+                'type': 'button',
+                'class': 'cbi-button gmg-btn gmg-btn--danger gmg-path-row__del',
+                'title': tr('Remove path'),
+                'onclick': function () {
+                    values.splice(idx, 1);
+                    renderRows();
+                    sync();
+                },
+            }, '×');
+            if (opts.required && values.length <= 1) {
+                removeBtn.disabled = true;
+            }
+            listEl.appendChild(h('div', { 'class': 'gmg-path-row' }, [input, removeBtn]));
+        });
+    }
+
+    var addBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-path-list__add',
+        'onclick': function () {
+            values.push('');
+            renderRows();
+            sync();
+            var inputs = listEl.querySelectorAll('input');
+            if (inputs.length > 0) inputs[inputs.length - 1].focus();
+        },
+    }, tr('+ Add path'));
+
+    renderRows();
+
+    var el = h('div', { 'class': 'gmg-field gmg-field--full gmg-path-editor' }, [
+        h('div', { 'class': 'gmg-path-editor__head' }, [
+            h('label', { 'class': 'gmg-field__label' }, opts.label),
+            addBtn,
+        ]),
+        listEl,
+        opts.help ? h('div', { 'class': 'gmg-field__help' }, opts.help) : null,
+        errEl,
+    ]);
+
+    return { el: el, errEl: errEl };
+}
+
+function setFieldError(errEl, msg) {
+    if (!errEl) return;
+    errEl.textContent = msg || '';
+}
+
+export function renderPage(opts) {
+    var o = opts || {};
+    var state = cloneState(o);
+    var busy = false;
+
+    var statusEl = h('div', { 'class': 'gmg-config__status', 'style': 'display:none;' });
+    var saveApplyBtn;
+    var saveBtn;
+    var resetBtn;
+
+    var globalRefs = {};
+    var sandboxRefs = {};
+    var hookRefList = [];
+
+    function showStatus(msg, kind) {
+        if (!msg) {
+            statusEl.style.display = 'none';
+            statusEl.textContent = '';
+            statusEl.className = 'gmg-config__status';
+            return;
+        }
+        statusEl.textContent = msg;
+        statusEl.className = 'gmg-config__status gmg-config__status--' + (kind || 'ok');
+        statusEl.style.display = '';
+    }
+
+    function setBusy(v) {
+        busy = !!v;
+        if (saveApplyBtn) saveApplyBtn.disabled = busy;
+        if (saveBtn) saveBtn.disabled = busy;
+        if (resetBtn) resetBtn.disabled = busy;
+    }
+
+    function collectValues() {
+        var g = Object.assign({}, state.global);
+        g.update_interval = g.update_interval === '' ? '' : Number(g.update_interval);
+        g.timeout = g.timeout === '' ? '' : Number(g.timeout);
+        g.retries = g.retries === '' ? '' : Number(g.retries);
+        g.max_download_mb = g.max_download_mb === '' ? '' : Number(g.max_download_mb);
+        g.max_drop_pct = g.max_drop_pct === '' ? '' : Number(g.max_drop_pct);
+        g.chunk_mem_mb = g.chunk_mem_mb === '' ? '' : Number(g.chunk_mem_mb);
+        g.max_tmp_mb = g.max_tmp_mb === '' ? '' : Number(g.max_tmp_mb);
+
+        var sb = {};
+        Object.keys(DEFAULT_SANDBOX).forEach(function (k) {
+            sb[k] = (state.sandbox[k] || []).map(function (s) {
+                return String(s || '').trim();
+            }).filter(Boolean);
+        });
+
+        var hooks = state.hooks.map(function (hk) {
+            return {
+                section: hk.section || null,
+                name: String(hk.name || '').trim(),
+                enabled: !!hk.enabled,
+                type: hk.type,
+                target: String(hk.target || '').trim(),
+                action: hk.action || 'reload',
+                command: String(hk.command || '').trim(),
+                debounce: hk.debounce === '' ? 0 : Number(hk.debounce),
+                list: parseTokenList(hk.list),
+                group: parseTokenList(hk.group),
+            };
+        });
+
+        return { global: g, sandbox: sb, hooks: hooks };
+    }
+
+    function clearErrors() {
+        Object.keys(globalRefs).forEach(function (k) { setFieldError(globalRefs[k].errEl, ''); });
+        Object.keys(sandboxRefs).forEach(function (k) { setFieldError(sandboxRefs[k].errEl, ''); });
+        hookRefList.forEach(function (refs) {
+            Object.keys(refs).forEach(function (k) { setFieldError(refs[k].errEl, ''); });
+        });
+    }
+
+    function applyErrors(errors) {
+        clearErrors();
+        if (!errors) return;
+        Object.keys(errors.global || {}).forEach(function (k) {
+            if (globalRefs[k]) setFieldError(globalRefs[k].errEl, errors.global[k]);
+        });
+        Object.keys(errors.sandbox || {}).forEach(function (k) {
+            if (sandboxRefs[k]) setFieldError(sandboxRefs[k].errEl, errors.sandbox[k]);
+        });
+        (errors.hooks || []).forEach(function (he, idx) {
+            var refs = hookRefList[idx];
+            if (!refs) return;
+            Object.keys(he || {}).forEach(function (k) {
+                if (refs[k]) setFieldError(refs[k].errEl, he[k]);
+            });
+        });
+    }
+
+    // ─── General section ───────────────────────────────────────
+
+    globalRefs.auto_update = makeToggleField(
+        tr('Auto update'), state.global.auto_update,
+        tr('Run periodic background updates for enabled lists'),
+        function (v) { state.global.auto_update = v; }
+    );
+    globalRefs.update_on_boot = makeToggleField(
+        tr('Update on boot'), state.global.update_on_boot,
+        tr('Trigger an update check shortly after daemon startup'),
+        function (v) { state.global.update_on_boot = v; }
+    );
+    globalRefs.debug = makeToggleField(
+        tr('Debug logging'), state.global.debug,
+        tr('Emit verbose diagnostic logs'),
+        function (v) { state.global.debug = v; }
+    );
+    globalRefs.update_interval = makeTextField({
+        label: tr('Update interval (min)'), type: 'number', min: 1,
+        value: state.global.update_interval,
+        onInput: function (v) { state.global.update_interval = v; },
+    });
+    globalRefs.timezone = makeTextField({
+        label: tr('Timezone (IANA)'),
+        value: state.global.timezone,
+        placeholder: tr('Empty — system zonename'),
+        onInput: function (v) { state.global.timezone = v; },
+    });
+    globalRefs.daemon_user = makeTextField({
+        label: tr('Daemon user'),
+        value: state.global.daemon_user,
+        placeholder: 'getmygeo',
+        help: tr('Requires service restart to take effect'),
+        onInput: function (v) { state.global.daemon_user = v; },
+    });
+    globalRefs.proxy = makeTextField({
+        label: tr('Global proxy'),
+        value: state.global.proxy,
+        placeholder: 'socks5h://127.0.0.1:1080',
+        onInput: function (v) { state.global.proxy = v; },
+    });
+    globalRefs.user_agent = makeTextField({
+        label: tr('User-Agent'),
+        value: state.global.user_agent,
+        placeholder: 'getmygeo',
+        onInput: function (v) { state.global.user_agent = v; },
+    });
+    globalRefs.timeout = makeTextField({
+        label: tr('HTTP timeout (sec)'), type: 'number', min: 1,
+        value: state.global.timeout,
+        onInput: function (v) { state.global.timeout = v; },
+    });
+    globalRefs.retries = makeTextField({
+        label: tr('Retries'), type: 'number', min: 0, max: 10,
+        value: state.global.retries,
+        help: tr('0 disables transient retries (0–10)'),
+        onInput: function (v) { state.global.retries = v; },
+    });
+    globalRefs.max_download_mb = makeTextField({
+        label: tr('Max download size (MiB)'), type: 'number', min: 1,
+        value: state.global.max_download_mb,
+        onInput: function (v) { state.global.max_download_mb = v; },
+    });
+    globalRefs.max_drop_pct = makeTextField({
+        label: tr('Max record drop (%)'), type: 'number', min: 1, max: 99,
+        value: state.global.max_drop_pct,
+        help: tr('Reject updates dropping more than this percent (1–99)'),
+        onInput: function (v) { state.global.max_drop_pct = v; },
+    });
+    globalRefs.chunk_mem_mb = makeTextField({
+        label: tr('Chunk memory budget (MiB)'), type: 'number', min: 1, max: 2048,
+        value: state.global.chunk_mem_mb,
+        onInput: function (v) { state.global.chunk_mem_mb = v; },
+    });
+    globalRefs.max_tmp_mb = makeTextField({
+        label: tr('Max temp workspace (MiB)'), type: 'number', min: 0,
+        value: state.global.max_tmp_mb,
+        help: tr('0 means unlimited'),
+        onInput: function (v) { state.global.max_tmp_mb = v; },
+    });
+
+    var generalSection = h('section', { 'class': 'gmg-section' }, [
+        h('div', { 'class': 'gmg-section__head' }, [
+            h('span', { 'class': 'gmg-section__title' }, tr('General')),
+        ]),
+        h('div', { 'class': 'gmg-config__card' }, [
+            h('div', { 'class': 'gmg-config__toggles' }, [
+                globalRefs.auto_update.el,
+                globalRefs.update_on_boot.el,
+                globalRefs.debug.el,
+            ]),
+            h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, [
+                globalRefs.update_interval.el,
+                globalRefs.timezone.el,
+                globalRefs.daemon_user.el,
+                globalRefs.proxy.el,
+                globalRefs.user_agent.el,
+                globalRefs.timeout.el,
+                globalRefs.retries.el,
+                globalRefs.max_download_mb.el,
+                globalRefs.max_drop_pct.el,
+                globalRefs.chunk_mem_mb.el,
+                globalRefs.max_tmp_mb.el,
+            ]),
+        ]),
+    ]);
+
+    // ─── Sandbox section ───────────────────────────────────────
+
+    var sandboxSpecs = [
+        {
+            key: 'path_output_dir',
+            label: tr('Output directories'),
+            required: true,
+            placeholder: '/usr/share/v2ray',
+            help: tr('Compiled lists (.dat, .mrs, .json, .txt, etc.)'),
+        },
+        {
+            key: 'path_configs_dir',
+            label: tr('Config directories'),
+            required: true,
+            placeholder: '/etc/sing-box',
+            help: tr('VPN core directories (used as default for .srs)'),
+        },
+        {
+            key: 'path_input_dir',
+            label: tr('Input directories (read-only, optional)'),
+            required: false,
+            placeholder: '/etc/getmygeo/input',
+            help: tr('Local source files for lists. Never modified by the daemon.'),
+        },
+        {
+            key: 'path_tmp_dir',
+            label: tr('Temp directories'),
+            required: true,
+            placeholder: '/tmp/getmygeo',
+            help: tr('Temporary downloads and external sort scratch files'),
+        },
+        {
+            key: 'path_state_dir',
+            label: tr('State directories'),
+            required: true,
+            placeholder: '/var/lib/getmygeo',
+            help: tr('Persistent metadata (state.json and .idx sidecars)'),
+        },
+    ];
+
+    var sandboxEditors = sandboxSpecs.map(function (spec) {
+        var editor = makePathListEditor({
+            label: spec.label,
+            values: state.sandbox[spec.key],
+            required: spec.required,
+            placeholder: spec.placeholder,
+            help: spec.help,
+            emptyText: tr('Not configured'),
+            onChange: function (nextList) {
+                state.sandbox[spec.key] = nextList;
+            },
+        });
+        sandboxRefs[spec.key] = editor;
+        return editor.el;
+    });
+
+    var sandboxSection = h('section', { 'class': 'gmg-section' }, [
+        h('div', { 'class': 'gmg-section__head' }, [
+            h('span', { 'class': 'gmg-section__title' }, tr('Sandbox directories')),
+        ]),
+        h('div', { 'class': 'gmg-config__card' }, [
+            h('p', { 'class': 'gmg-config__note' },
+                tr('Multiple directories per category are supported. Changing sandbox roots requires restarting the getmygeo service.')),
+            h('div', { 'class': 'gmg-config__paths' }, sandboxEditors),
+        ]),
+    ]);
+
+    // ─── Hooks section ─────────────────────────────────────────
+
+    var hooksListEl = h('div', { 'class': 'gmg-hooks-list' });
+
+    function renderHooks() {
+        hooksListEl.innerHTML = '';
+        hookRefList = [];
+
+        if (state.hooks.length === 0) {
+            hooksListEl.appendChild(
+                h('p', { 'class': 'gmg-dashboard__empty' }, tr('No post-update hooks configured'))
+            );
+            return;
+        }
+
+        state.hooks.forEach(function (hk, idx) {
+            var refs = {};
+            var actionOpts = (hk.type === 'dae' ? DAE_HOOK_ACTIONS : HOOK_ACTIONS).map(function (a) {
+                return { value: a, label: a };
+            });
+
+            refs.name = makeTextField({
+                label: tr('Name'),
+                value: hk.name,
+                placeholder: 'reload_dnsmasq',
+                onInput: function (v) { hk.name = v; },
+            });
+            refs.enabled = makeToggleField(
+                tr('Enabled'), hk.enabled, '',
+                function (v) { hk.enabled = v; }
+            );
+            refs.type = makeSelectField({
+                label: tr('Type'),
+                value: hk.type,
+                options: HOOK_TYPES.map(function (t) { return { value: t, label: t }; }),
+                onChange: function (v) {
+                    hk.type = v;
+                    if (v === 'dae' && DAE_HOOK_ACTIONS.indexOf(hk.action) < 0) {
+                        hk.action = 'reload';
+                    }
+                    renderHooks();
+                },
+            });
+            refs.action = makeSelectField({
+                label: tr('Action'),
+                value: hk.action,
+                options: actionOpts,
+                onChange: function (v) { hk.action = v; },
+            });
+            refs.target = makeTextField({
+                label: hk.type === 'script' ? tr('Script path') : tr('Service name'),
+                value: hk.target,
+                placeholder: hk.type === 'script' ? '/etc/getmygeo/hook.sh' : 'dnsmasq',
+                onInput: function (v) { hk.target = v; },
+            });
+            refs.command = makeTextField({
+                label: tr('Shell command'),
+                value: hk.command,
+                placeholder: '/etc/init.d/dnsmasq reload',
+                full: true,
+                onInput: function (v) { hk.command = v; },
+            });
+            refs.debounce = makeTextField({
+                label: tr('Debounce (sec)'), type: 'number', min: 0, max: 300,
+                value: hk.debounce,
+                onInput: function (v) { hk.debounce = v; },
+            });
+            refs.list = makeTextField({
+                label: tr('Lists (comma-separated, * for all)'),
+                value: hk.list.join(', '),
+                placeholder: 'discord, ru',
+                onInput: function (v) { hk.list = parseTokenList(v); },
+            });
+            refs.group = makeTextField({
+                label: tr('Groups (comma-separated, * for all)'),
+                value: hk.group.join(', '),
+                placeholder: 'vpn',
+                onInput: function (v) { hk.group = parseTokenList(v); },
+            });
+
+            hookRefList.push(refs);
+
+            var bodyFields = [refs.name.el, refs.enabled.el, refs.type.el];
+            if (hk.type === 'service' || hk.type === 'script') {
+                bodyFields.push(refs.target.el);
+            }
+            if (hk.type === 'service' || hk.type === 'dae') {
+                bodyFields.push(refs.action.el);
+            }
+            bodyFields.push(refs.debounce.el);
+            if (hk.type === 'shell') {
+                bodyFields.push(refs.command.el);
+            }
+            bodyFields.push(refs.list.el, refs.group.el);
+
+            var card = h('div', { 'class': 'gmg-hook-card' }, [
+                h('div', { 'class': 'gmg-hook-card__head' }, [
+                    h('span', { 'class': 'gmg-hook-card__title' },
+                        hk.name ? hk.name : tr('Hook #') + (idx + 1)),
+                    h('button', {
+                        'type': 'button',
+                        'class': 'cbi-button gmg-btn gmg-btn--danger',
+                        'onclick': function () {
+                            state.hooks.splice(idx, 1);
+                            renderHooks();
+                        },
+                    }, tr('Del')),
+                ]),
+                h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, bodyFields),
+            ]);
+            hooksListEl.appendChild(card);
+        });
+    }
+
+    var addHookBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn',
+        'onclick': function () {
+            state.hooks.push({
+                section: null,
+                name: '',
+                enabled: true,
+                type: 'service',
+                target: '',
+                action: 'reload',
+                command: '',
+                debounce: 3,
+                list: [],
+                group: [],
+            });
+            renderHooks();
+        },
+    }, tr('+ Add hook'));
+
+    var hooksSection = h('section', { 'class': 'gmg-section' }, [
+        h('div', { 'class': 'gmg-section__head' }, [
+            h('span', { 'class': 'gmg-section__title' }, tr('Post-update hooks')),
+            addHookBtn,
+        ]),
+        h('div', { 'class': 'gmg-config__card' }, [
+            h('p', { 'class': 'gmg-config__note' },
+                tr('Executed by the privileged broker parent after matching lists finish updating with changes.')),
+            hooksListEl,
+        ]),
+    ]);
+
+    renderHooks();
+
+    // ─── Actions ───────────────────────────────────────────────
+
+    function submit(apply) {
+        if (busy) return;
+        var next = collectValues();
+        var check = validateConfig(next);
+        if (!check.valid) {
+            applyErrors(check.errors);
+            showStatus(tr('Please fix the highlighted fields before saving.'), 'err');
+            return;
+        }
+        clearErrors();
+        showStatus('', 'ok');
+
+        if (typeof o.onSave !== 'function') return;
+        setBusy(true);
+        Promise.resolve()
+            .then(function () { return o.onSave(next, { apply: !!apply }); })
+            .then(function (result) {
+                setBusy(false);
+                if (result && result.message) {
+                    showStatus(result.message, result.kind || 'ok');
+                }
+            })
+            .catch(function (err) {
+                setBusy(false);
+                showStatus((err && err.message) || String(err), 'err');
+            });
+    }
+
+    saveApplyBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button cbi-button-apply gmg-btn',
+        'onclick': function () { submit(true); },
+    }, tr('Save & Apply'));
+
+    saveBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button cbi-button-save gmg-btn',
+        'onclick': function () { submit(false); },
+    }, tr('Save'));
+
+    resetBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button cbi-button-reset gmg-btn gmg-btn--danger',
+        'onclick': function () {
+            if (busy) return;
+            if (typeof o.onReset === 'function') o.onReset();
+        },
+    }, tr('Reset'));
+
+    var meta = formatMetaSummary(o.version, o.versionError);
+
+    var root = h('div', { 'class': 'gmg-page gmg-config' }, [
+        h('div', { 'class': 'gmg-page__head' }, [
+            h('h2', { 'class': 'gmg-page__title' }, tr('Configuration')),
+            meta.text
+                ? h('div', {
+                    'class': 'gmg-config__meta' + (meta.isError ? ' gmg-config__meta--err' : ''),
+                }, meta.text)
+                : null,
+        ]),
+        statusEl,
+        h('div', { 'class': 'gmg-sections' }, [
+            generalSection,
+            sandboxSection,
+            hooksSection,
+        ]),
+        h('div', { 'class': 'gmg-config__actions' }, [
+            saveApplyBtn,
+            saveBtn,
+            resetBtn,
+        ]),
+    ]);
+
+    root._gmgConfig = {
+        getValues: collectValues,
+        showStatus: showStatus,
+        applyErrors: applyErrors,
+    };
+
+    return root;
+}

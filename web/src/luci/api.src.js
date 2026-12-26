@@ -19,8 +19,10 @@ import { createEngine } from '../core/engine.js';
 import { decode } from '../core/envelope.js';
 import * as log from '../core/log.js';
 import { renderPage as renderListsPage } from '../ui/lists.js';
+import { renderPage as renderConfigPage } from '../ui/config.js';
 import { createApp } from '../ui/boot.js';
 import * as validators from '../core/list-validators.js';
+import * as configValidators from '../core/config-validators.js';
 import { planGroupOps } from '../core/groups.js';
 
 // Коды ubus, которые rpc.declare возвращает как число вместо
@@ -198,10 +200,12 @@ export default function make(rpc, baseclass) {
         },
 
         validators: validators,
+        configValidators: configValidators,
         planGroupOps: planGroupOps,
 
         ui: {
             renderListsPage: renderListsPage,
+            renderConfigPage: renderConfigPage,
 
             // boot принимает корневой узел и actions — набор
             // колбэков, которые LuCI-view передаёт извне.

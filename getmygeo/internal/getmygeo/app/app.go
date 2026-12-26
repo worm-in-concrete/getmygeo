@@ -365,6 +365,26 @@ func (a *App) RemoveInspectIndex(listName string) {
 	})
 }
 
+// RemoveTargetFile removes a compiled target artifact through the active
+// sandbox (Configs for "srs", Output for all other formats). Missing files
+// and an unconfigured orchestrator are ignored.
+func (a *App) RemoveTargetFile(outType, targetPath string) error {
+	if a.Orch == nil || targetPath == "" {
+		return nil
+	}
+	cat := sandbox.Output
+	if outType == "srs" {
+		cat = sandbox.Configs
+	}
+	return a.Orch.WithEnvironment(func(env *orch.Environment) error {
+		err := env.Sandbox.Remove(cat, targetPath)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+}
+
 func inspectSidecarPath(sb *sandbox.Sandbox, listName string) (string, bool) {
 	if sb == nil || listName == "" {
 		return "", false

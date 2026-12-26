@@ -1,11 +1,12 @@
 'use strict';
 'require view';
+'require uci';
+'require ui';
 'require getmygeo.api as api';
 
 function ensureStylesheet() {
     var href = L.resource('getmygeo/base.css');
-    var found = document.querySelector('link[href="' + href + '"]');
-    if (found) return;
+    if (document.querySelector('link[href="' + href + '"]')) return;
     var link = document.createElement('link');
     link.rel = 'stylesheet';
     link.type = 'text/css';
@@ -13,51 +14,255 @@ function ensureStylesheet() {
     document.head.appendChild(link);
 }
 
+function asBool(v, fallback) {
+    if (v === undefined || v === null || v === '') return fallback;
+    var s = String(v).toLowerCase();
+    return s === '1' || s === 'true' || s === 'on' || s === 'yes';
+}
+
+function asInt(v, fallback) {
+    if (v === undefined || v === null || v === '') return fallback;
+    var n = Number(v);
+    return Number.isFinite(n) ? Math.trunc(n) : fallback;
+}
+
+function setOrUnset(sid, key, value) {
+    if (value === undefined || value === null || value === '') {
+        uci.unset('getmygeo', sid, key);
+    } else {
+        uci.set('getmygeo', sid, key, String(value));
+    }
+}
+
+function setListOrUnset(sid, key, arr) {
+    if (!Array.isArray(arr) || arr.length === 0) {
+        uci.unset('getmygeo', sid, key);
+    } else {
+        uci.set('getmygeo', sid, key, arr);
+    }
+}
+
+function readConfigState(cv) {
+    var globalSecs = uci.sections('getmygeo', 'global') || [];
+    var sandboxSecs = uci.sections('getmygeo', 'sandbox') || [];
+    var hookSecs = uci.sections('getmygeo', 'hook') || [];
+
+    var gs = globalSecs[0] || {};
+    var ss = sandboxSecs[0] || {};
+    var dg = cv.DEFAULT_GLOBAL;
+    var ds = cv.DEFAULT_SANDBOX;
+
+    var globalData = {
+        debug: asBool(gs.debug, dg.debug),
+        auto_update: asBool(gs.auto_update, dg.auto_update),
+        update_on_boot: asBool(gs.update_on_boot, dg.update_on_boot),
+        update_interval: asInt(gs.update_interval, dg.update_interval),
+        timezone: gs.timezone || '',
+        daemon_user: gs.daemon_user || dg.daemon_user,
+        proxy: gs.proxy || '',
+        user_agent: gs.user_agent || '',
+        timeout: asInt(gs.timeout, dg.timeout),
+        retries: asInt(gs.retries, dg.retries),
+        max_download_mb: asInt(gs.max_download_mb, dg.max_download_mb),
+        max_drop_pct: asInt(gs.max_drop_pct, dg.max_drop_pct),
+        chunk_mem_mb: asInt(gs.chunk_mem_mb, dg.chunk_mem_mb),
+        max_tmp_mb: asInt(gs.max_tmp_mb, dg.max_tmp_mb),
+    };
+
+    var sandboxData = {};
+    cv.SANDBOX_FIELDS.forEach(function (spec) {
+        var parsed = cv.parsePathList(ss[spec.key]);
+        sandboxData[spec.key] = parsed.length > 0 ? parsed : ds[spec.key].slice();
+    });
+
+    var hooksData = hookSecs.map(function (hs) {
+        var sid = hs['.name'];
+        var isAnon = !!hs['.anonymous'];
+        return {
+            section: sid,
+            name: hs.name || (isAnon ? '' : sid),
+            enabled: asBool(hs.enabled, true),
+            type: hs.type || 'service',
+            target: hs.target || '',
+            action: hs.action || 'reload',
+            command: hs.command || '',
+            debounce: asInt(hs.debounce, 3),
+            list: cv.parseTokenList(hs.list),
+            group: cv.parseTokenList(hs.group),
+        };
+    });
+
+    return {
+        globalSid: gs['.name'] || null,
+        sandboxSid: ss['.name'] || null,
+        hookSids: hookSecs.map(function (hs) { return hs['.name']; }),
+        data: {
+            global: globalData,
+            sandbox: sandboxData,
+            hooks: hooksData,
+        },
+    };
+}
+
+function writeConfigToUci(cv, meta, next) {
+    var g = next.global;
+    var sb = next.sandbox;
+    var hooks = next.hooks || [];
+
+    // global section (preserve existing section name or create 'main')
+    var gSid = meta.globalSid || uci.add('getmygeo', 'global', 'main');
+    meta.globalSid = gSid;
+    uci.set('getmygeo', gSid, 'debug', g.debug ? '1' : '0');
+    uci.set('getmygeo', gSid, 'auto_update', g.auto_update ? '1' : '0');
+    uci.set('getmygeo', gSid, 'update_on_boot', g.update_on_boot ? '1' : '0');
+    uci.set('getmygeo', gSid, 'update_interval', String(g.update_interval));
+    setOrUnset(gSid, 'timezone', g.timezone);
+    setOrUnset(gSid, 'proxy', g.proxy);
+    setOrUnset(gSid, 'user_agent', g.user_agent);
+    setOrUnset(gSid, 'daemon_user', g.daemon_user);
+    uci.set('getmygeo', gSid, 'timeout', String(g.timeout));
+    uci.set('getmygeo', gSid, 'retries', String(g.retries));
+    uci.set('getmygeo', gSid, 'max_download_mb', String(g.max_download_mb));
+    uci.set('getmygeo', gSid, 'max_drop_pct', String(g.max_drop_pct));
+    uci.set('getmygeo', gSid, 'chunk_mem_mb', String(g.chunk_mem_mb));
+    uci.set('getmygeo', gSid, 'max_tmp_mb', String(g.max_tmp_mb));
+
+    // sandbox section (preserve existing section name or create 'limits')
+    var sSid = meta.sandboxSid || uci.add('getmygeo', 'sandbox', 'limits');
+    meta.sandboxSid = sSid;
+    cv.SANDBOX_FIELDS.forEach(function (spec) {
+        var serialized = cv.serializePathList(sb[spec.key]);
+        if (serialized) {
+            uci.set('getmygeo', sSid, spec.key, serialized);
+        } else {
+            uci.unset('getmygeo', sSid, spec.key);
+        }
+    });
+
+    // hook sections (leave database and group sections untouched)
+    var kept = Object.create(null);
+    var existingBySid = Object.create(null);
+    meta.hookSids.forEach(function (sid) { existingBySid[sid] = true; });
+
+    hooks.forEach(function (hk) {
+        var sid = hk.section && existingBySid[hk.section] ? hk.section : null;
+        if (!sid) {
+            if (hk.name && cv.UCI_SECTION_NAME_RE.test(hk.name) && !uci.get('getmygeo', hk.name)) {
+                sid = uci.add('getmygeo', 'hook', hk.name);
+            } else {
+                sid = uci.add('getmygeo', 'hook');
+            }
+        }
+        kept[sid] = true;
+        hk.section = sid;
+
+        if (sid !== hk.name) {
+            setOrUnset(sid, 'name', hk.name);
+        } else {
+            uci.unset('getmygeo', sid, 'name');
+        }
+        uci.set('getmygeo', sid, 'enabled', hk.enabled ? '1' : '0');
+        uci.set('getmygeo', sid, 'type', hk.type);
+        setOrUnset(sid, 'target', (hk.type === 'service' || hk.type === 'script') ? hk.target : '');
+        setOrUnset(sid, 'action', (hk.type === 'service' || hk.type === 'dae') ? (hk.action || 'reload') : '');
+        setOrUnset(sid, 'command', hk.type === 'shell' ? hk.command : '');
+        uci.set('getmygeo', sid, 'debounce', String(hk.debounce || 0));
+        setListOrUnset(sid, 'list', hk.list);
+        setListOrUnset(sid, 'group', hk.group);
+    });
+
+    meta.hookSids.forEach(function (sid) {
+        if (!kept[sid]) {
+            uci.remove('getmygeo', sid);
+        }
+    });
+    meta.hookSids = hooks.map(function (hk) { return hk.section; });
+}
+
 return view.extend({
+    // Скрываем стандартный нижний тулбар LuCI — у формы своя панель действий,
+    // общая для LuCI и standalone-оболочки.
+    handleSaveApply: null,
+    handleSave: null,
+    handleReset: null,
+
     load: function () {
         ensureStylesheet();
         if (window.location.search.indexOf('gmg_debug=1') >= 0) {
             api.log.setLevel('debug');
         }
 
-        return api.call('meta.version', {}).then(function (resp) {
-            return { ok: true, resp: resp };
-        }).catch(function (err) {
-            return { ok: false, err: err };
-        });
+        return Promise.all([
+            uci.load('getmygeo').catch(function () { return {}; }),
+            api.call('meta.version', {}).then(function (resp) {
+                return { ok: true, resp: resp };
+            }).catch(function (err) {
+                return { ok: false, err: (err && err.message) || String(err) };
+            }),
+        ]);
     },
 
-    render: function (state) {
-        var body = [];
+    render: function (results) {
+        var cv = api.configValidators;
+        var versionRes = results[1];
+        var initial = readConfigState(cv);
+        var prevData = JSON.parse(JSON.stringify(initial.data));
 
-        body.push(E('p', {}, [
-            'api type: ',
-            E('b', {}, typeof api),
-        ]));
+        var root = api.ui.renderConfigPage({
+            global: initial.data.global,
+            sandbox: initial.data.sandbox,
+            hooks: initial.data.hooks,
+            version: versionRes.ok ? versionRes.resp : null,
+            versionError: versionRes.ok ? null : versionRes.err,
 
-        if (!state.ok) {
-            body.push(E('div', {
-                'style': 'padding:12px;border-radius:6px;' +
-                         'background:rgba(248,113,113,.12);' +
-                         'color:#f87171;',
-            }, [
-                E('b', {}, 'RPC failed: '),
-                (state.err && state.err.message) || String(state.err),
-                state.err && state.err.tag
-                    ? E('span', {
-                        'style': 'opacity:.6;margin-left:8px;',
-                    }, '(' + state.err.tag + ')')
-                    : '',
-            ]));
-            return E('div', { 'class': 'cbi-map' }, body);
-        }
+            onReset: function () {
+                window.location.reload();
+            },
 
-        body.push(E('h3', {}, 'meta.version'));
-        body.push(E('pre', {
-            'style': 'background:#222;color:#ddd;padding:12px;' +
-                     'border-radius:6px;overflow:auto;',
-        }, JSON.stringify(state.resp, null, 2)));
+            onSave: function (next, opts) {
+                var apply = !!(opts && opts.apply);
+                var needsRestart = cv.hasRestartRequiredChanges(prevData, next);
 
-        return E('div', { 'class': 'cbi-map' }, body);
+                try {
+                    writeConfigToUci(cv, initial, next);
+                } catch (err) {
+                    return Promise.reject(err);
+                }
+
+                var savePromise = uci.save().then(function () {
+                    if (!apply) return null;
+                    return uci.apply().then(function () {
+                        return api.call('daemon.reload', {}).then(function (r) {
+                            if (r && r.ok === false) {
+                                throw new Error(r.error || 'daemon.reload failed');
+                            }
+                            return r;
+                        });
+                    });
+                });
+
+                return savePromise.then(function () {
+                    prevData = JSON.parse(JSON.stringify(next));
+                    var msg;
+                    var kind = 'ok';
+                    if (!apply) {
+                        msg = _('Configuration staged in UCI. Click "Save & Apply" to commit and reload the daemon.');
+                    } else if (needsRestart) {
+                        kind = 'warn';
+                        msg = _('Configuration applied and reloaded. Restart the getmygeo service for sandbox path or daemon user changes to take effect.');
+                    } else {
+                        msg = _('Configuration saved, applied, and daemon reloaded.');
+                    }
+                    ui.addNotification(null, E('p', msg), kind === 'warn' ? 'warning' : 'info');
+                    return { message: msg, kind: kind };
+                }).catch(function (err) {
+                    var emsg = (err && err.message) || String(err);
+                    ui.addNotification(null, E('p', _('Failed to save configuration: ') + emsg), 'error');
+                    throw err;
+                });
+            },
+        });
+
+        return root;
     },
 });
