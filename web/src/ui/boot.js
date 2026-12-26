@@ -104,7 +104,12 @@ export function createApp({ root, api, actions }) {
             }
         },
         onError: function (err) {
-            log.warn('boot: poller error', err);
+            var msg = (err && err.message) || String(err);
+            if (/timed out/i.test(msg)) {
+                log.debug('boot: poller timeout', msg);
+            } else {
+                log.warn('boot: poller error', err);
+            }
         },
     });
 

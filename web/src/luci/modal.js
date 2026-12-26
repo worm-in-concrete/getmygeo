@@ -6,7 +6,7 @@
 //
 // opts:
 //   title       — заголовок
-//   sections    — [{label, fields: [...]}, ...]
+//   sections    — [{label, collapsible, collapsed, fields: [...]}, ...]
 //                 либо плоский fields: [...] — оборачивается
 //                 в одну безымянную секцию
 //   validate    — function(values) → {valid, errors}
@@ -19,11 +19,13 @@
 //   label       — видимый лейбл
 //   kind        — 'text' | 'textarea' | 'select' | 'toggle' | 'flag'
 //   value       — начальное значение
-//   placeholder — для text
-//   readonly    — для text
+//   placeholder — для text / textarea
+//   readonly    — для text / textarea
+//   rows        — для textarea
 //   options     — [{value, label}] для select
 //   span        — 2 — растянуть на всю ширину сетки
 //   help        — подпись под полем
+//   showWhen    — function(values) → boolean (динамическая видимость)
 
 function fieldEl(f) {
     var input;
@@ -50,13 +52,6 @@ function fieldEl(f) {
         inputForDisplay = input;
 
     } else if (f.kind === 'toggle') {
-        // input — невидимый checkbox, label — видимый
-        // переключатель. Read/Write работают с input.checked.
-        //
-        // Обёртка gmg-toggle-wrap имеет ту же высоту, что и
-        // .gmg-field__input (34px), и центрирует сам toggle
-        // по вертикали. Без неё toggle прижат к верху строки
-        // и визуально «плавает» относительно текстовых полей.
         input = E('input', { 'type': 'checkbox' });
         if (f.value) input.checked = true;
         inputForDisplay = E('div', { 'class': 'gmg-toggle-wrap' }, [
@@ -111,7 +106,7 @@ function fieldEl(f) {
             + (f.span === 2 ? ' gmg-field--full' : ''),
     }, children);
 
-    return { el: el, input: input, errorEl: errorEl, spec: f };
+    return { el: el, input: input, errorEl: errorEl, spec: f, hidden: false };
 }
 
 function readValue(field) {
@@ -119,21 +114,15 @@ function readValue(field) {
     if (f.kind === 'flag' || f.kind === 'toggle') return field.input.checked;
     var v = field.input.value;
     if (typeof v === 'string') v = v.trim();
-    // Пустая строка → null — единообразно: «не задано» для
-    // опциональных полей.
     return v === '' ? null : v;
 }
 
 function open(opts) {
-    // Обратная совместимость: если задан opts.fields, а не
-    // opts.sections — оборачиваем в одну секцию без заголовка.
     var sections = opts.sections;
     if (!sections) {
         sections = [{ fields: opts.fields || [] }];
     }
 
-    // allFieldNodes — плоский список для поиска и сбора.
-    // sectionEls — иерархия для рендера.
     var allFieldNodes = [];
     var sectionEls = sections.map(function (sec) {
         var fieldNodes = sec.fields.map(fieldEl);
@@ -172,6 +161,29 @@ function open(opts) {
         'style': 'display:none;',
     });
 
+    function collect() {
+        var out = {};
+        allFieldNodes.forEach(function (fn) {
+            out[fn.spec.name] = readValue(fn);
+        });
+        return out;
+    }
+
+    function syncVisibility() {
+        var values = collect();
+        allFieldNodes.forEach(function (fn) {
+            if (typeof fn.spec.showWhen !== 'function') return;
+            var visible = !!fn.spec.showWhen(values);
+            fn.hidden = !visible;
+            fn.el.classList.toggle('gmg-field--hidden', !visible);
+        });
+    }
+
+    allFieldNodes.forEach(function (fn) {
+        fn.input.addEventListener('change', syncVisibility);
+    });
+    syncVisibility();
+
     function clearErrors() {
         allFieldNodes.forEach(function (fn) {
             fn.errorEl.textContent = '';
@@ -185,7 +197,7 @@ function open(opts) {
             var fn = allFieldNodes.find(function (x) {
                 return x.spec.name === k;
             });
-            if (fn) {
+            if (fn && !fn.hidden) {
                 fn.errorEl.textContent = errors[k];
                 if (fn.detailsEl) fn.detailsEl.open = true;
             }
@@ -195,14 +207,6 @@ function open(opts) {
     function showBackendError(msg) {
         errBox.style.display = 'block';
         errBox.textContent = msg;
-    }
-
-    function collect() {
-        var out = {};
-        allFieldNodes.forEach(function (fn) {
-            out[fn.spec.name] = readValue(fn);
-        });
-        return out;
     }
 
     var btnSave = E('button', {

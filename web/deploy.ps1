@@ -79,32 +79,39 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 4: Проверка целостности по MD5 основного файла api.js
+# Шаг 4: Проверка целостности по MD5 ключевых файлов
 # ─────────────────────────────────────────────────────────────────────────
 Write-Host "2. Verifying uploaded file integrity..." -ForegroundColor Yellow
 
-$LocalHash = (Get-FileHash $BuiltApi -Algorithm MD5).Hash.ToLower()
-$RemoteHashRaw = ssh $SSH_Target "md5sum $RemoteAsset" 2>$null
+$CheckPairs = @(
+    @{ Local = $BuiltApi;                                                 Remote = $RemoteAsset },
+    @{ Local = (Join-Path $ResDir  "modal.js");                           Remote = "/www/luci-static/resources/getmygeo/modal.js" },
+    @{ Local = (Join-Path $ResDir  "modal-list.js");                      Remote = "/www/luci-static/resources/getmygeo/modal-list.js" },
+    @{ Local = (Join-Path $ViewDir "config.js");                          Remote = "/www/luci-static/resources/view/getmygeo/config.js" }
+)
 
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RemoteHashRaw)) {
-    Write-Host "[-] Error: Could not calculate remote MD5 hash." -ForegroundColor Red
-    exit 1
-}
+foreach ($pair in $CheckPairs) {
+    $LocalHash = (Get-FileHash $pair.Local -Algorithm MD5).Hash.ToLower()
+    $RemoteHashRaw = ssh $SSH_Target "md5sum $($pair.Remote)" 2>$null
 
-$RemoteHash = ($RemoteHashRaw -split " ")[0].ToLower()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($RemoteHashRaw)) {
+        Write-Host "[-] Error: Could not calculate remote MD5 hash for $($pair.Remote)." -ForegroundColor Red
+        exit 1
+    }
 
-if ($LocalHash -eq $RemoteHash) {
-    Write-Host "[+] Success: MD5 hashes match ($LocalHash)." -ForegroundColor Green
-} else {
-    Write-Host "[-] Error: Hash mismatch! Local: $LocalHash, Remote: $RemoteHash" -ForegroundColor Red
-    exit 1
+    $RemoteHash = ($RemoteHashRaw -split " ")[0].ToLower()
+    if ($LocalHash -ne $RemoteHash) {
+        Write-Host "[-] Error: Hash mismatch for $($pair.Remote)! Local: $LocalHash, Remote: $RemoteHash" -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "[+] MD5 ok: $($pair.Remote) ($LocalHash)" -ForegroundColor Green
 }
 
 # ─────────────────────────────────────────────────────────────────────────
-# Шаг 5: Перезапуск rpcd и uhttpd для обновления ACL, меню и кеша LuCI
+# Шаг 5: Очистка кеша LuCI и перезапуск rpcd / uhttpd
 # ─────────────────────────────────────────────────────────────────────────
-Write-Host "3. Restarting rpcd and uhttpd..." -ForegroundColor Yellow
+Write-Host "3. Clearing LuCI caches and restarting rpcd and uhttpd..." -ForegroundColor Yellow
 
-ssh $SSH_Target "/etc/init.d/rpcd restart; /etc/init.d/uhttpd restart" 2>$null
+ssh $SSH_Target "rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* && /etc/init.d/rpcd restart && /etc/init.d/uhttpd restart" 2>$null
 
 Write-Host "[SUCCESS] Frontend deployed successfully!" -ForegroundColor Green
