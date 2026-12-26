@@ -199,6 +199,7 @@ return view.extend({
             }).catch(function (err) {
                 return { ok: false, err: (err && err.message) || String(err) };
             }),
+            uci.load('system').catch(function () { return {}; }),
         ]);
     },
 
@@ -208,10 +209,14 @@ return view.extend({
         var initial = readConfigState(cv);
         var prevData = JSON.parse(JSON.stringify(initial.data));
 
+        var sysSecs = uci.sections('system', 'system') || [];
+        var sysTz = (sysSecs[0] && sysSecs[0].zonename) || 'UTC';
+
         var root = api.ui.renderConfigPage({
             global: initial.data.global,
             sandbox: initial.data.sandbox,
             hooks: initial.data.hooks,
+            systemTimezone: sysTz,
             version: versionRes.ok ? versionRes.resp : null,
             versionError: versionRes.ok ? null : versionRes.err,
 
@@ -249,7 +254,7 @@ return view.extend({
                         msg = _('Configuration staged in UCI. Click "Save & Apply" to commit and reload the daemon.');
                     } else if (needsRestart) {
                         kind = 'warn';
-                        msg = _('Configuration applied and reloaded. Restart the getmygeo service for sandbox path or daemon user changes to take effect.');
+                        msg = _('Configuration applied and reloaded. Restart the getmygeo service for daemon user changes to take effect.');
                     } else {
                         msg = _('Configuration saved, applied, and daemon reloaded.');
                     }

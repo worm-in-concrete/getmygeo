@@ -327,7 +327,7 @@ export function renderPage(opts) {
     globalRefs.timezone = makeTextField({
         label: tr('Timezone (IANA)'),
         value: state.global.timezone,
-        placeholder: tr('Empty — system zonename'),
+        placeholder: o.systemTimezone || 'UTC',
         onInput: function (v) { state.global.timezone = v; },
     });
     globalRefs.daemon_user = makeTextField({
@@ -388,23 +388,38 @@ export function renderPage(opts) {
             h('span', { 'class': 'gmg-section__title' }, tr('General')),
         ]),
         h('div', { 'class': 'gmg-config__card' }, [
-            h('div', { 'class': 'gmg-config__toggles' }, [
-                globalRefs.auto_update.el,
-                globalRefs.update_on_boot.el,
-                globalRefs.debug.el,
+            h('div', { 'class': 'gmg-config__group' }, [
+                h('div', { 'class': 'gmg-config__group-title' }, tr('Schedule & runtime')),
+                h('div', { 'class': 'gmg-config__toggles' }, [
+                    globalRefs.auto_update.el,
+                    globalRefs.update_on_boot.el,
+                    globalRefs.debug.el,
+                ]),
+                h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, [
+                    globalRefs.update_interval.el,
+                    globalRefs.timezone.el,
+                    globalRefs.daemon_user.el,
+                ]),
             ]),
-            h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, [
-                globalRefs.update_interval.el,
-                globalRefs.timezone.el,
-                globalRefs.daemon_user.el,
-                globalRefs.proxy.el,
-                globalRefs.user_agent.el,
-                globalRefs.timeout.el,
-                globalRefs.retries.el,
-                globalRefs.max_download_mb.el,
-                globalRefs.max_drop_pct.el,
-                globalRefs.chunk_mem_mb.el,
-                globalRefs.max_tmp_mb.el,
+            h('div', { 'class': 'gmg-config__divider' }),
+            h('div', { 'class': 'gmg-config__group' }, [
+                h('div', { 'class': 'gmg-config__group-title' }, tr('Network')),
+                h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, [
+                    globalRefs.proxy.el,
+                    globalRefs.user_agent.el,
+                    globalRefs.timeout.el,
+                    globalRefs.retries.el,
+                ]),
+            ]),
+            h('div', { 'class': 'gmg-config__divider' }),
+            h('div', { 'class': 'gmg-config__group' }, [
+                h('div', { 'class': 'gmg-config__group-title' }, tr('Limits')),
+                h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, [
+                    globalRefs.max_download_mb.el,
+                    globalRefs.max_drop_pct.el,
+                    globalRefs.chunk_mem_mb.el,
+                    globalRefs.max_tmp_mb.el,
+                ]),
             ]),
         ]),
     ]);

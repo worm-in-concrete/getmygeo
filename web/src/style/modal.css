@@ -88,8 +88,32 @@
     resize: vertical;
 }
 
-.gmg-modal__details > .gmg-modal__grid {
+.gmg-modal__details > .gmg-modal__grid,
+.gmg-modal__details-body {
     margin-top: 12px;
+}
+
+.gmg-modal__group-title {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--gmg-color-muted);
+    opacity: 0.55;
+    margin-bottom: 10px;
+}
+
+.gmg-modal__divider {
+    height: 1px;
+    margin: 16px 0 14px;
+    background: linear-gradient(
+        to right,
+        transparent,
+        var(--border-color, #333) 12%,
+        var(--border-color, #333) 88%,
+        transparent
+    );
+    opacity: 0.75;
 }
 
 .gmg-modal__section-toggle {
