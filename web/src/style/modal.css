@@ -75,6 +75,44 @@
     box-sizing: border-box;
 }
 
+.gmg-field__textarea {
+    width: 100%;
+    min-height: 58px;
+    box-sizing: border-box;
+    font-family: monospace;
+    font-size: 12px;
+    line-height: 1.4;
+    padding: 6px 8px;
+    resize: vertical;
+}
+
+.gmg-modal__details > .gmg-modal__grid {
+    margin-top: 12px;
+}
+
+.gmg-modal__section-toggle {
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.gmg-modal__section-toggle::-webkit-details-marker {
+    display: none;
+}
+
+.gmg-modal__section-toggle::before {
+    content: '\25B8';
+    display: inline-block;
+    transition: transform 0.15s ease;
+}
+
+.gmg-modal__details[open] > .gmg-modal__section-toggle::before {
+    transform: rotate(90deg);
+}
+
 .gmg-field__error {
     color: var(--gmg-color-err-fg);
     font-size: 11px;

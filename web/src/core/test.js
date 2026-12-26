@@ -14,9 +14,18 @@ import { createTasks } from './tasks.js';
 import { createEngine } from './engine.js';
 import {
     OUTPUT_TYPES,
+    parseLines,
+    validateAttrFilter,
+    validateFormatVersion,
+    validateHeaders,
     validateInterval,
+    validateList,
     validateOutputType,
     validatePath,
+    validateProxy,
+    validateSources,
+    validateSplitMode,
+    validateUrl,
 } from './list-validators.js';
 import { planGroupOps } from './groups.js';
 import {
@@ -1044,6 +1053,43 @@ await test('hasRestartRequiredChanges реагирует только на daemo
         global: { ...DEFAULT_GLOBAL },
         sandbox: { ...DEFAULT_SANDBOX, path_input_dir: ['/etc/getmygeo/input'] },
     }), true);
+});
+
+// ─── list-validators (Phase 2–4) ────────────────────────────────────
+
+await test('parseLines и validateUrl с sources', () => {
+    assert.deepEqual(parseLines(' a \n\nb\r\n c '), ['a', 'b', 'c']);
+    assert.equal(validateUrl('', ['https://example.com/a.txt']), null);
+    assert.equal(validateUrl('', []), 'required');
+});
+
+await test('валидаторы Phase 2–4 принимают валидные и отклоняют битые значения', () => {
+    assert.equal(validateProxy('socks5h://127.0.0.1:1080'), null);
+    assert.ok(validateProxy('ftp://127.0.0.1:21'));
+    assert.equal(validateHeaders('Authorization: Bearer tok\nX-Test: 1'), null);
+    assert.ok(validateHeaders('BrokenHeader'));
+    assert.equal(validateSources('https://example.com/a\n/etc/getmygeo/input/b.txt'), null);
+    assert.ok(validateSources('not-a-url'));
+    assert.equal(validateAttrFilter('@cn\n@-ads'), null);
+    assert.ok(validateAttrFilter('bad attr!'));
+    assert.equal(validateSplitMode('domain'), null);
+    assert.ok(validateSplitMode('both'));
+    assert.equal(validateFormatVersion('2'), null);
+    assert.ok(validateFormatVersion('9'));
+
+    const res = validateList({
+        name: 'adv',
+        url: '',
+        type: 'domain',
+        output_type: 'srs',
+        sources: 'https://example.com/a.txt',
+        proxy: 'socks5://127.0.0.1:1080',
+        headers: 'X-A: 1',
+        attr_filter: '@-ads',
+        split_mode: 'domain',
+        format_version: '2',
+    }, ['/etc/sing-box']);
+    assert.equal(res.valid, true);
 });
 
 // ─── итог ────────────────────────────────────────────────────────────
