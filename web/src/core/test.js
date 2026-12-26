@@ -1041,19 +1041,19 @@ await test('validateConfig ловит дублирующиеся имена ху
     assert.equal(res.errors.hooks[1].name, 'duplicate hook name');
 });
 
-await test('hasRestartRequiredChanges реагирует только на daemon_user и sandbox', () => {
+await test('hasRestartRequiredChanges реагирует только на daemon_user', () => {
     const base = { global: { ...DEFAULT_GLOBAL }, sandbox: { ...DEFAULT_SANDBOX } };
     assert.equal(hasRestartRequiredChanges(base, {
         global: { ...DEFAULT_GLOBAL, debug: true, update_interval: 60 },
         sandbox: { ...DEFAULT_SANDBOX },
     }), false);
     assert.equal(hasRestartRequiredChanges(base, {
-        global: { ...DEFAULT_GLOBAL, daemon_user: 'nobody' },
-        sandbox: { ...DEFAULT_SANDBOX },
-    }), true);
-    assert.equal(hasRestartRequiredChanges(base, {
         global: { ...DEFAULT_GLOBAL },
         sandbox: { ...DEFAULT_SANDBOX, path_input_dir: ['/etc/getmygeo/input'] },
+    }), false);
+    assert.equal(hasRestartRequiredChanges(base, {
+        global: { ...DEFAULT_GLOBAL, daemon_user: 'nobody' },
+        sandbox: { ...DEFAULT_SANDBOX },
     }), true);
 });
 

@@ -292,29 +292,11 @@ export function validateConfig(cfg) {
     };
 }
 
-function sameList(a, b) {
-    var la = parsePathList(a);
-    var lb = parsePathList(b);
-    if (la.length !== lb.length) return false;
-    for (var i = 0; i < la.length; i++) {
-        if (la[i] !== lb[i]) return false;
-    }
-    return true;
-}
-
 export function hasRestartRequiredChanges(prev, next) {
     if (!prev || !next) return false;
     var pg = prev.global || {};
     var ng = next.global || {};
     var pUser = String(pg.daemon_user || DEFAULT_GLOBAL.daemon_user).trim() || DEFAULT_GLOBAL.daemon_user;
     var nUser = String(ng.daemon_user || DEFAULT_GLOBAL.daemon_user).trim() || DEFAULT_GLOBAL.daemon_user;
-    if (pUser !== nUser) return true;
-
-    var ps = prev.sandbox || {};
-    var ns = next.sandbox || {};
-    for (var i = 0; i < SANDBOX_FIELDS.length; i++) {
-        var k = SANDBOX_FIELDS[i].key;
-        if (!sameList(ps[k], ns[k])) return true;
-    }
-    return false;
+    return pUser !== nUser;
 }

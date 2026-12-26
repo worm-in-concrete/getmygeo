@@ -5,14 +5,14 @@
 // Универсальная LuCI-модалка с формой.
 //
 // opts:
-//   title       — заголовок
-//   sections    — [{label, collapsible, collapsed, fields: [...]}, ...]
-//                 либо плоский fields: [...] — оборачивается
-//                 в одну безымянную секцию
-//   validate    — function(values) → {valid, errors}
-//   onSave      — function(values) → Promise
-//   afterSave   — function(resp) — опционально
-//   saveLabel   — строка — опционально
+//   title         — заголовок
+//   sections      — [{label, collapsible, collapsed, fields: [...], groups: [{label, fields}]}]
+//                   либо плоский fields: [...] — оборачивается в одну безымянную секцию
+//   validate      — function(values) → {valid, errors}
+//   onFieldChange — function(ctx) — вызывается при изменении поля
+//   onSave        — function(values) → Promise
+//   afterSave     — function(resp) — опционально
+//   saveLabel     — строка — опционально
 //
 // Поле (spec):
 //   name        — ключ в values
@@ -125,33 +125,54 @@ function open(opts) {
 
     var allFieldNodes = [];
     var sectionEls = sections.map(function (sec) {
-        var fieldNodes = sec.fields.map(fieldEl);
-        var grid = E('div', { 'class': 'gmg-modal__grid' },
-            fieldNodes.map(function (fn) { return fn.el; }));
+        var secFieldNodes = [];
+        var bodyChildren = [];
 
-        var sectionEl;
+        if (Array.isArray(sec.groups) && sec.groups.length > 0) {
+            sec.groups.forEach(function (grp, gIdx) {
+                var groupNodes = (grp.fields || []).map(fieldEl);
+                secFieldNodes = secFieldNodes.concat(groupNodes);
+
+                var groupChildren = [];
+                if (gIdx > 0) {
+                    groupChildren.push(E('div', { 'class': 'gmg-modal__divider' }));
+                }
+                if (grp.label) {
+                    groupChildren.push(E('div', { 'class': 'gmg-modal__group-title' }, grp.label));
+                }
+                groupChildren.push(E('div', { 'class': 'gmg-modal__grid' },
+                    groupNodes.map(function (fn) { return fn.el; })));
+                bodyChildren.push(E('div', { 'class': 'gmg-modal__group' }, groupChildren));
+            });
+        } else {
+            var fieldNodes = (sec.fields || []).map(fieldEl);
+            secFieldNodes = secFieldNodes.concat(fieldNodes);
+            bodyChildren.push(E('div', { 'class': 'gmg-modal__grid' },
+                fieldNodes.map(function (fn) { return fn.el; })));
+        }
+
         if (sec.collapsible) {
             var detailsAttrs = { 'class': 'gmg-modal__details' };
             if (!sec.collapsed) detailsAttrs.open = '';
-            sectionEl = E('details', detailsAttrs, [
+            var detailsEl = E('details', detailsAttrs, [
                 E('summary', {
                     'class': 'gmg-modal__section-title gmg-modal__section-toggle',
                 }, sec.label || _('Advanced')),
-                grid,
+                E('div', { 'class': 'gmg-modal__details-body' }, bodyChildren),
             ]);
-            fieldNodes.forEach(function (fn) { fn.detailsEl = sectionEl; });
-            allFieldNodes = allFieldNodes.concat(fieldNodes);
-            return E('div', { 'class': 'gmg-modal__section' }, [sectionEl]);
+            secFieldNodes.forEach(function (fn) { fn.detailsEl = detailsEl; });
+            allFieldNodes = allFieldNodes.concat(secFieldNodes);
+            return E('div', { 'class': 'gmg-modal__section' }, [detailsEl]);
         }
 
-        allFieldNodes = allFieldNodes.concat(fieldNodes);
+        allFieldNodes = allFieldNodes.concat(secFieldNodes);
         var sectionChildren = [];
         if (sec.label) {
             sectionChildren.push(E('div', {
                 'class': 'gmg-modal__section-title',
             }, sec.label));
         }
-        sectionChildren.push(grid);
+        sectionChildren = sectionChildren.concat(bodyChildren);
 
         return E('div', { 'class': 'gmg-modal__section' }, sectionChildren);
     });
@@ -160,6 +181,10 @@ function open(opts) {
         'class': 'gmg-modal__error',
         'style': 'display:none;',
     });
+
+    function findField(name) {
+        return allFieldNodes.find(function (x) { return x.spec.name === name; }) || null;
+    }
 
     function collect() {
         var out = {};
@@ -179,8 +204,44 @@ function open(opts) {
         });
     }
 
+    var helperCtx = {
+        setValue: function (name, val) {
+            var fn = findField(name);
+            if (!fn) return;
+            if (fn.spec.kind === 'flag' || fn.spec.kind === 'toggle') {
+                fn.input.checked = !!val;
+            } else {
+                fn.input.value = val === undefined || val === null ? '' : String(val);
+            }
+        },
+        setPlaceholder: function (name, ph) {
+            var fn = findField(name);
+            if (!fn) return;
+            if (fn.input && 'placeholder' in fn.input) {
+                fn.input.placeholder = ph === undefined || ph === null ? '' : String(ph);
+            }
+        },
+        getValue: function (name) {
+            var fn = findField(name);
+            return fn ? readValue(fn) : null;
+        },
+    };
+
     allFieldNodes.forEach(function (fn) {
-        fn.input.addEventListener('change', syncVisibility);
+        var handler = function () {
+            if (typeof opts.onFieldChange === 'function') {
+                opts.onFieldChange(Object.assign({
+                    name: fn.spec.name,
+                    value: readValue(fn),
+                    values: collect(),
+                }, helperCtx));
+            }
+            syncVisibility();
+        };
+        fn.input.addEventListener('change', handler);
+        if (fn.spec.liveChange) {
+            fn.input.addEventListener('input', handler);
+        }
     });
     syncVisibility();
 
@@ -194,9 +255,7 @@ function open(opts) {
 
     function showFieldErrors(errors) {
         Object.keys(errors).forEach(function (k) {
-            var fn = allFieldNodes.find(function (x) {
-                return x.spec.name === k;
-            });
+            var fn = findField(k);
             if (fn && !fn.hidden) {
                 fn.errorEl.textContent = errors[k];
                 if (fn.detailsEl) fn.detailsEl.open = true;
