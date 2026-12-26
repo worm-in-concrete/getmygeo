@@ -48,6 +48,7 @@ function renderTile(list) {
     var size = formatSize(list.exists === false ? null : list.size);
     var countVal = list.exists === false ? 0 : (list.record_count || 0);
     var countText = countVal > 0 ? (String(countVal) + _(' rules')) : '';
+    var notMod = list.exists !== false && !!list.not_modified;
     var mtimeText = formatTs(list.exists === false ? 0 : (list.last_updated || list.mtime));
     var hasMtime = mtimeText !== null;
     var mtime = hasMtime ? mtimeText : _('Never');
@@ -95,6 +96,10 @@ function renderTile(list) {
                 h('span', {
                     'class': 'gmg-tile__count' + (countText ? '' : ' gmg-tile__hidden'),
                 }, countText),
+                h('span', {
+                    'class': 'gmg-tile__notmod' + (notMod ? '' : ' gmg-tile__hidden'),
+                    'title': _('Source returned HTTP 304 Not Modified'),
+                }, '304'),
             ]),
             h('span', { 'class': 'gmg-tile__state-date' }, [
                 h('span', {
@@ -188,6 +193,12 @@ function applyTileMeta(tile, info) {
             countEl.classList.add('gmg-tile__hidden');
             if (metaSepEl) metaSepEl.classList.add('gmg-tile__hidden');
         }
+    }
+
+    var notModEl = tile.querySelector('.gmg-tile__notmod');
+    if (notModEl) {
+        var isNotMod = info.exists !== false && !!info.not_modified;
+        notModEl.classList.toggle('gmg-tile__hidden', !isNotMod);
     }
 
     var mtimeEl = tile.querySelector('.gmg-tile__mtime');

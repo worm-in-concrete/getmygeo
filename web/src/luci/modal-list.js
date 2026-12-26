@@ -485,6 +485,9 @@ function open(listOrNull, options) {
         validate: function (values) {
             var roots = readRoots(values.output_type);
             var payload = buildPayload(values, src, groupValue, globals);
+            // Validate the raw interval field so prefilled global defaults
+            // (and empty input) pass while an explicit "0" still fails.
+            payload.interval = values.interval;
             var res = V.validateList(payload, roots);
             var errors = res.errors || {};
 

@@ -460,6 +460,16 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 		}
 	}
 
+	// Emit a terminal pipeline event after state.json is persisted so
+	// clients refreshing via list.get observe the updated metadata.
+	doneMsg := "updated"
+	if res.NotModified {
+		doneMsg = "not modified"
+	} else if res.Skipped {
+		doneMsg = "skipped"
+	}
+	o.emit(ctx, name, "pipeline", audit.StateSuccess, doneMsg, caller)
+
 	if !res.NotModified && !res.Skipped {
 		if ht := o.HookTrigger(); ht != nil {
 			groupName := cfg.GroupOfList(name)
