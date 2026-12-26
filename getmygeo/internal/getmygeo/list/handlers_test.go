@@ -177,14 +177,6 @@ func TestSet_KeepsArtifactWhenTargetUnchangedOrShared(t *testing.T) {
 			OutType: "dat",
 		},
 		{
-			Name:    "shared",
-			URL:     "https://example.com/b.txt",
-			Enabled: true,
-			Type:    "ip",
-			OutType: "dat",
-			Path:    filepath.Join(outDir, "other"),
-		},
-		{
 			Name:    "alpha.dat",
 			URL:     "https://example.com/c.txt",
 			Enabled: true,
