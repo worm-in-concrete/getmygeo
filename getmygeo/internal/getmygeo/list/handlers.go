@@ -158,6 +158,13 @@ func (h *Handlers) status(
 		} else {
 			resp.FilesMissing++
 		}
+		if h.app.Orch != nil {
+			if ms := h.app.Orch.MetaStore(); ms != nil {
+				if e, ok := ms.Get(l.Name); ok && e.LastUpdated > resp.LatestUpdated {
+					resp.LatestUpdated = e.LastUpdated
+				}
+			}
+		}
 	}
 
 	logging.L.DebugContext(ctx, "list: status",
@@ -360,16 +367,28 @@ func (h *Handlers) applyList(
 		Name:  p.Name,
 		Group: p.Group,
 		List: &uci.ListFields{
-			Name:     p.Name,
-			URL:      p.URL,
-			Enabled:  p.Enabled,
-			Type:     p.Type,
-			OutType:  p.OutType,
-			Path:     p.Path,
-			Tag:      p.Tag,
-			Interval: p.Interval,
-			Timezone: p.Timezone,
-			At:       p.At,
+			Name:          p.Name,
+			URL:           p.URL,
+			Enabled:       p.Enabled,
+			Type:          p.Type,
+			OutType:       p.OutType,
+			Path:          p.Path,
+			Tag:           p.Tag,
+			Interval:      p.Interval,
+			Timezone:      p.Timezone,
+			At:            p.At,
+			Proxy:         p.Proxy,
+			UserAgent:     p.UserAgent,
+			Headers:       p.Headers,
+			Sources:       p.Sources,
+			SelectTag:     p.SelectTag,
+			AttrFilter:    p.AttrFilter,
+			Include:       p.Include,
+			Exclude:       p.Exclude,
+			Aggregate:     p.Aggregate,
+			SplitMode:     p.SplitMode,
+			FormatVersion: p.FormatVersion,
+			FormatTarget:  p.FormatTarget,
 		},
 	})
 	if err != nil {
@@ -539,20 +558,7 @@ func (h *Handlers) buildListInfo(cfg *uci.Config, name string) app.ListInfo {
 		}
 	}
 
-	info := app.ListInfo{
-		Name:     l.Name,
-		Type:     l.Type,
-		Enabled:  l.Enabled,
-		URL:      l.URL,
-		Group:    group,
-		Path:     l.Path,
-		Tag:      l.Tag,
-		Interval: l.Interval,
-		Timezone: l.Timezone,
-		At:       l.At,
-		Target:   l.TargetPath(cfg),
-		OutType:  l.OutType,
-	}
+	info := app.ListInfoFromUCI(cfg, l, group)
 	if fi, ok := h.app.Files.FileFor(name); ok {
 		info.Exists = true
 		info.Mtime = fi.Mtime
@@ -575,9 +581,13 @@ func (h *Handlers) attachMeta(info *app.ListInfo) {
 		return
 	}
 	info.ETag = e.ETag
+	info.LastModified = e.LastModified
 	info.SHA256 = e.SHA256
+	info.SourceFormat = e.SourceFormat
 	info.LastChecked = e.LastChecked
 	info.LastUpdated = e.LastUpdated
 	info.LastError = e.LastError
 	info.RecordCount = e.RecordCount
+	info.BaselineCount = e.BaselineCount
+	info.NotModified = e.NotModified
 }

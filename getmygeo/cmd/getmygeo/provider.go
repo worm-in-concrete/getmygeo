@@ -124,20 +124,7 @@ func (s *appState) Lists() []app.ListInfo {
 	out := make([]app.ListInfo, 0, len(cfg.Lists))
 	for i := range cfg.Lists {
 		l := &cfg.Lists[i]
-		out = append(out, app.ListInfo{
-			Name:     l.Name,
-			Type:     l.Type,
-			Enabled:  l.Enabled,
-			URL:      l.URL,
-			Group:    groupOf[l.Name],
-			Path:     l.Path,
-			Tag:      l.Tag,
-			Interval: l.Interval,
-			Timezone: l.Timezone,
-			At:       l.At,
-			Target:   l.TargetPath(cfg),
-			OutType:  l.OutType,
-		})
+		out = append(out, app.ListInfoFromUCI(cfg, l, groupOf[l.Name]))
 	}
 	return out
 }
