@@ -14,12 +14,8 @@ function ensureStylesheet() {
     document.head.appendChild(link);
 }
 
-// readGroups собирает группы из UCI. Только здесь мы
-// трогаем UCI напрямую: view — LuCI-специфичен по определению,
-// а сами группы пока не имеют серверного тега group.all.
-//
-// Когда появится group.all, эту функцию можно заменить на
-// api.call('group.all', {}) без изменения формата результата.
+// readGroups собирает группы из UCI как резервный источник,
+// если RPC group.all недоступен (например, на старой сборке демона).
 function readGroups() {
     var sections = uci.sections('getmygeo', 'group') || [];
     return sections.map(function (s) {
