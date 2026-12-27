@@ -132,7 +132,68 @@
     padding: 0 8px;
 }
 
-/* ─── Карточки хуков ──────────────────────────────────────── */
+/* ─── Строка Global proxy + Ping ──────────────────────────── */
+
+.gmg-proxy-row {
+    display: flex;
+    align-items: stretch;
+    gap: var(--gmg-gap-sm);
+}
+
+.gmg-proxy-row__input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.gmg-proxy-row__btn {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 0 14px;
+    font-size: var(--gmg-font-sm);
+}
+
+.gmg-proxy-status {
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+}
+
+.gmg-proxy-status--ok {
+    color: var(--gmg-color-ok-fg);
+}
+
+.gmg-proxy-status--err {
+    color: var(--gmg-color-err-fg);
+}
+
+/* ─── Секция и карточки хуков ─────────────────────────────── */
+
+.gmg-section__head--row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gmg-gap-md);
+    text-align: left;
+}
+
+.gmg-hooks-head__add {
+    flex: 0 0 auto;
+    text-transform: none;
+    letter-spacing: normal;
+    font-size: var(--gmg-font-sm);
+    padding: 5px 12px;
+}
+
+.gmg-hooks-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-md);
+}
+
+.gmg-hooks-panel__note {
+    margin: 0;
+}
 
 .gmg-hooks-list {
     display: flex;
@@ -140,10 +201,32 @@
     gap: var(--gmg-gap-md);
 }
 
+.gmg-hooks-empty {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 18px 16px;
+    border: 1px dashed var(--border-color, #333);
+    border-radius: var(--gmg-radius-md);
+    text-align: center;
+}
+
+.gmg-hooks-empty__text {
+    font-size: var(--gmg-font-md);
+    color: var(--gmg-color-muted);
+    opacity: 0.75;
+}
+
+.gmg-hooks-empty__hint {
+    font-size: 12px;
+    color: var(--gmg-color-muted);
+    opacity: 0.5;
+}
+
 .gmg-hook-card {
     border: 1px solid var(--border-color, #333);
     border-radius: var(--gmg-radius-md);
-    padding: var(--gmg-gap-md) var(--gmg-gap-lg);
+    overflow: hidden;
     background: rgba(255, 255, 255, 0.015);
 }
 
@@ -151,16 +234,92 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--gmg-gap-sm);
-    margin-bottom: var(--gmg-gap-md);
-    padding-bottom: var(--gmg-gap-sm);
+    gap: var(--gmg-gap-md);
+    padding: 10px var(--gmg-gap-lg);
+    background: rgba(255, 255, 255, 0.02);
     border-bottom: 1px solid var(--border-color, #333);
+}
+
+.gmg-hook-card__identity {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: var(--gmg-gap-sm);
+    min-width: 0;
 }
 
 .gmg-hook-card__title {
     font-size: var(--gmg-font-md);
     font-weight: 600;
+    opacity: 0.95;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gmg-hook-card__type {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    color: var(--gmg-color-muted);
+    opacity: 0.75;
+}
+
+.gmg-hook-card__state {
+    font-size: 11px;
+    color: var(--gmg-color-muted);
+    opacity: 0.65;
+}
+
+.gmg-hook-card__state--on {
+    color: var(--gmg-color-ok-fg);
     opacity: 0.9;
+}
+
+.gmg-hook-card__controls {
+    display: flex;
+    align-items: center;
+    gap: var(--gmg-gap-md);
+    flex: 0 0 auto;
+}
+
+.gmg-hook-card__del {
+    padding: 4px 10px;
+    font-size: var(--gmg-font-sm);
+}
+
+.gmg-hook-card__body {
+    padding: var(--gmg-gap-md) var(--gmg-gap-lg) var(--gmg-gap-lg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-md);
+    transition: opacity 0.15s ease;
+}
+
+.gmg-hook-card--disabled .gmg-hook-card__body {
+    opacity: 0.52;
+}
+
+.gmg-hook-grid {
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.gmg-hook-card__divider {
+    height: 1px;
+    background: var(--border-color, #333);
+    opacity: 0.45;
+}
+
+.gmg-hook-scope {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (max-width: 640px) {
+    .gmg-section__head--row {
+        flex-wrap: wrap;
+    }
+
+    .gmg-hook-scope {
+        grid-template-columns: 1fr;
+    }
 }
 
 /* ─── Нижняя панель действий ──────────────────────────────── */

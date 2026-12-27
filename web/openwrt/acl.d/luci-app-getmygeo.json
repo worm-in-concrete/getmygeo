@@ -47,6 +47,7 @@
                 "uci": [ "set", "add", "delete", "apply", "confirm", "revert" ],
                 "getmygeo": [
                     "daemon.log",
+                    "daemon.ping_proxy",
                     "daemon.reload",
                     "list.update",
                     "list.update_all",

@@ -1,7 +1,7 @@
 // ui/config.js — страница настроек getmygeo (чистый DOM через h()).
 //
 // Не знает про LuCI, ubus и UCI. Вся работа с хранилищем
-// передаётся снаружи через колбэки onSave / onReset.
+// передаётся снаружи через колбэки onSave / onReset / onPingProxy.
 
 import { h } from './h.js';
 import {
@@ -217,6 +217,8 @@ export function renderPage(opts) {
     var saveApplyBtn;
     var saveBtn;
     var resetBtn;
+    var proxyPingBtn;
+    var proxyPinging = false;
 
     var globalRefs = {};
     var sandboxRefs = {};
@@ -239,6 +241,7 @@ export function renderPage(opts) {
         if (saveApplyBtn) saveApplyBtn.disabled = busy;
         if (saveBtn) saveBtn.disabled = busy;
         if (resetBtn) resetBtn.disabled = busy;
+        if (proxyPingBtn) proxyPingBtn.disabled = busy || proxyPinging;
     }
 
     function collectValues() {
@@ -337,12 +340,85 @@ export function renderPage(opts) {
         help: tr('Requires service restart to take effect'),
         onInput: function (v) { state.global.daemon_user = v; },
     });
-    globalRefs.proxy = makeTextField({
-        label: tr('Global proxy'),
-        value: state.global.proxy,
-        placeholder: 'socks5h://127.0.0.1:1080',
-        onInput: function (v) { state.global.proxy = v; },
+    var proxyStatusEl = h('div', { 'class': 'gmg-proxy-status', 'style': 'display:none;' });
+    function setProxyStatus(msg, kind) {
+        if (!msg) {
+            proxyStatusEl.style.display = 'none';
+            proxyStatusEl.textContent = '';
+            proxyStatusEl.className = 'gmg-proxy-status';
+            return;
+        }
+        proxyStatusEl.textContent = msg;
+        proxyStatusEl.className = 'gmg-proxy-status gmg-proxy-status--' + (kind || 'ok');
+        proxyStatusEl.style.display = '';
+    }
+    var proxyInput = h('input', {
+        'type': 'text',
+        'class': 'cbi-input-text gmg-field__input gmg-proxy-row__input',
+        'value': state.global.proxy === undefined || state.global.proxy === null ? '' : String(state.global.proxy),
+        'placeholder': 'socks5h://127.0.0.1:1080',
+        'oninput': function () {
+            state.global.proxy = proxyInput.value;
+            setProxyStatus('', 'ok');
+        },
     });
+    var proxyErrEl = h('div', { 'class': 'gmg-field__error' });
+    proxyPingBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-btn--info gmg-proxy-row__btn',
+        'onclick': function () {
+            if (busy || proxyPinging) return;
+            var raw = String(proxyInput.value || '').trim();
+            if (!raw) {
+                setProxyStatus(tr('Enter a proxy URL first.'), 'err');
+                return;
+            }
+            if (typeof o.onPingProxy !== 'function') {
+                setProxyStatus(tr('Ping is unavailable in this mode.'), 'err');
+                return;
+            }
+            proxyPinging = true;
+            proxyPingBtn.disabled = true;
+            proxyPingBtn.textContent = tr('Pinging...');
+            setProxyStatus('', 'ok');
+            Promise.resolve()
+                .then(function () { return o.onPingProxy(raw); })
+                .then(function (resp) {
+                    if (resp && resp.ok === false) {
+                        throw new Error(resp.error || tr('Proxy unreachable'));
+                    }
+                    var d = resp && resp.data ? resp.data : resp;
+                    var parts = [tr('Reachable')];
+                    if (d && typeof d.latency_ms === 'number') {
+                        parts.push(d.latency_ms + ' ms');
+                    }
+                    var text = parts.join(' · ');
+                    if (d && d.addr) text += ' (' + d.addr + ')';
+                    setProxyStatus(text, 'ok');
+                })
+                .catch(function (err) {
+                    setProxyStatus((err && err.message) || String(err), 'err');
+                })
+                .then(function () {
+                    proxyPinging = false;
+                    proxyPingBtn.disabled = busy;
+                    proxyPingBtn.textContent = tr('Ping');
+                });
+        },
+    }, tr('Ping'));
+    globalRefs.proxy = {
+        input: proxyInput,
+        errEl: proxyErrEl,
+        el: h('div', { 'class': 'gmg-field' }, [
+            h('label', { 'class': 'gmg-field__label' }, tr('Global proxy')),
+            h('div', { 'class': 'gmg-proxy-row' }, [
+                proxyInput,
+                proxyPingBtn,
+            ]),
+            proxyStatusEl,
+            proxyErrEl,
+        ]),
+    };
     globalRefs.user_agent = makeTextField({
         label: tr('User-Agent'),
         value: state.global.user_agent,
@@ -486,7 +562,7 @@ export function renderPage(opts) {
         ]),
         h('div', { 'class': 'gmg-config__card' }, [
             h('p', { 'class': 'gmg-config__note' },
-                tr('Multiple directories per category are supported. Changing sandbox roots requires restarting the getmygeo service.')),
+                tr('Multiple directories per category are supported. Changing sandbox roots takes effect on Save & Apply.')),
             h('div', { 'class': 'gmg-config__paths' }, sandboxEditors),
         ]),
     ]);
@@ -501,7 +577,10 @@ export function renderPage(opts) {
 
         if (state.hooks.length === 0) {
             hooksListEl.appendChild(
-                h('p', { 'class': 'gmg-dashboard__empty' }, tr('No post-update hooks configured'))
+                h('div', { 'class': 'gmg-hooks-empty' }, [
+                    h('span', { 'class': 'gmg-hooks-empty__text' }, tr('No post-update hooks configured')),
+                    h('span', { 'class': 'gmg-hooks-empty__hint' }, tr('Use "+ Add hook" to reload services or run scripts after updates.')),
+                ])
             );
             return;
         }
@@ -512,16 +591,38 @@ export function renderPage(opts) {
                 return { value: a, label: a };
             });
 
+            var titleEl = h('span', { 'class': 'gmg-hook-card__title' },
+                hk.name ? hk.name : tr('Hook #') + (idx + 1));
+            var badgeEl = h('span', {
+                'class': 'gmg-hook-card__state' + (hk.enabled ? ' gmg-hook-card__state--on' : ''),
+            }, hk.enabled ? tr('enabled') : tr('disabled'));
+            var cardEl;
+
+            var enabledInput = h('input', {
+                'type': 'checkbox',
+                'onchange': function () {
+                    hk.enabled = !!enabledInput.checked;
+                    badgeEl.textContent = hk.enabled ? tr('enabled') : tr('disabled');
+                    badgeEl.className = 'gmg-hook-card__state' + (hk.enabled ? ' gmg-hook-card__state--on' : '');
+                    if (cardEl) {
+                        cardEl.className = 'gmg-hook-card' + (hk.enabled ? '' : ' gmg-hook-card--disabled');
+                    }
+                },
+            });
+            enabledInput.checked = !!hk.enabled;
+            var enabledErrEl = h('div', { 'class': 'gmg-field__error' });
+            refs.enabled = { input: enabledInput, errEl: enabledErrEl };
+
             refs.name = makeTextField({
                 label: tr('Name'),
                 value: hk.name,
                 placeholder: 'reload_dnsmasq',
-                onInput: function (v) { hk.name = v; },
+                onInput: function (v) {
+                    hk.name = v;
+                    var trimmed = String(v || '').trim();
+                    titleEl.textContent = trimmed ? trimmed : tr('Hook #') + (idx + 1);
+                },
             });
-            refs.enabled = makeToggleField(
-                tr('Enabled'), hk.enabled, '',
-                function (v) { hk.enabled = v; }
-            );
             refs.type = makeSelectField({
                 label: tr('Type'),
                 value: hk.type,
@@ -559,55 +660,74 @@ export function renderPage(opts) {
                 onInput: function (v) { hk.debounce = v; },
             });
             refs.list = makeTextField({
-                label: tr('Lists (comma-separated, * for all)'),
+                label: tr('Lists'),
                 value: hk.list.join(', '),
                 placeholder: 'discord, ru',
+                help: tr('Comma-separated, * for all'),
                 onInput: function (v) { hk.list = parseTokenList(v); },
             });
             refs.group = makeTextField({
-                label: tr('Groups (comma-separated, * for all)'),
+                label: tr('Groups'),
                 value: hk.group.join(', '),
                 placeholder: 'vpn',
+                help: tr('Comma-separated, * for all'),
                 onInput: function (v) { hk.group = parseTokenList(v); },
             });
 
             hookRefList.push(refs);
 
-            var bodyFields = [refs.name.el, refs.enabled.el, refs.type.el];
+            var targetFields = [refs.name.el, refs.type.el];
             if (hk.type === 'service' || hk.type === 'script') {
-                bodyFields.push(refs.target.el);
+                targetFields.push(refs.target.el);
             }
             if (hk.type === 'service' || hk.type === 'dae') {
-                bodyFields.push(refs.action.el);
+                targetFields.push(refs.action.el);
             }
-            bodyFields.push(refs.debounce.el);
+            targetFields.push(refs.debounce.el);
             if (hk.type === 'shell') {
-                bodyFields.push(refs.command.el);
+                targetFields.push(refs.command.el);
             }
-            bodyFields.push(refs.list.el, refs.group.el);
 
-            var card = h('div', { 'class': 'gmg-hook-card' }, [
+            cardEl = h('div', {
+                'class': 'gmg-hook-card' + (hk.enabled ? '' : ' gmg-hook-card--disabled'),
+            }, [
                 h('div', { 'class': 'gmg-hook-card__head' }, [
-                    h('span', { 'class': 'gmg-hook-card__title' },
-                        hk.name ? hk.name : tr('Hook #') + (idx + 1)),
-                    h('button', {
-                        'type': 'button',
-                        'class': 'cbi-button gmg-btn gmg-btn--danger',
-                        'onclick': function () {
-                            state.hooks.splice(idx, 1);
-                            renderHooks();
-                        },
-                    }, tr('Del')),
+                    h('div', { 'class': 'gmg-hook-card__identity' }, [
+                        titleEl,
+                        h('span', { 'class': 'gmg-hook-card__type' }, hk.type),
+                        badgeEl,
+                    ]),
+                    h('div', { 'class': 'gmg-hook-card__controls' }, [
+                        h('label', { 'class': 'gmg-toggle', 'title': tr('Enabled') }, [
+                            enabledInput,
+                            h('span', { 'class': 'gmg-toggle__slider' }),
+                        ]),
+                        h('button', {
+                            'type': 'button',
+                            'class': 'cbi-button gmg-btn gmg-btn--danger gmg-hook-card__del',
+                            'onclick': function () {
+                                state.hooks.splice(idx, 1);
+                                renderHooks();
+                            },
+                        }, tr('Del')),
+                    ]),
                 ]),
-                h('div', { 'class': 'gmg-modal__grid gmg-config__grid' }, bodyFields),
+                h('div', { 'class': 'gmg-hook-card__body' }, [
+                    h('div', { 'class': 'gmg-modal__grid gmg-hook-grid' }, targetFields),
+                    h('div', { 'class': 'gmg-hook-card__divider' }),
+                    h('div', { 'class': 'gmg-modal__grid gmg-hook-scope' }, [
+                        refs.list.el,
+                        refs.group.el,
+                    ]),
+                ]),
             ]);
-            hooksListEl.appendChild(card);
+            hooksListEl.appendChild(cardEl);
         });
     }
 
     var addHookBtn = h('button', {
         'type': 'button',
-        'class': 'cbi-button gmg-btn',
+        'class': 'cbi-button gmg-btn gmg-btn--ok gmg-hooks-head__add',
         'onclick': function () {
             state.hooks.push({
                 section: null,
@@ -626,12 +746,12 @@ export function renderPage(opts) {
     }, tr('+ Add hook'));
 
     var hooksSection = h('section', { 'class': 'gmg-section' }, [
-        h('div', { 'class': 'gmg-section__head' }, [
+        h('div', { 'class': 'gmg-section__head gmg-section__head--row' }, [
             h('span', { 'class': 'gmg-section__title' }, tr('Post-update hooks')),
             addHookBtn,
         ]),
-        h('div', { 'class': 'gmg-config__card' }, [
-            h('p', { 'class': 'gmg-config__note' },
+        h('div', { 'class': 'gmg-config__card gmg-hooks-panel' }, [
+            h('p', { 'class': 'gmg-config__note gmg-hooks-panel__note' },
                 tr('Executed by the privileged broker parent after matching lists finish updating with changes.')),
             hooksListEl,
         ]),

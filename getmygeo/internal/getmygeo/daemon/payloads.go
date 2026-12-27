@@ -134,3 +134,16 @@ type LogPayload struct {
 type LogResponse struct {
 	Emitted []string `json:"emitted"`
 }
+// ─── daemon.ping_proxy ───────────────────────────────────────────────────
+
+// PingProxyPayload requests a quick TCP reachability check for a proxy URL.
+type PingProxyPayload struct {
+	Proxy string `json:"proxy" cli:"--proxy" help:"proxy URL (http|https|socks5|socks5h)"`
+}
+
+// PingProxyResponse reports the TCP reachability check outcome.
+type PingProxyResponse struct {
+	Addr      string `json:"addr"`
+	Scheme    string `json:"scheme"`
+	LatencyMS int64  `json:"latency_ms"`
+}

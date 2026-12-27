@@ -74,5 +74,16 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			nil,
 			h.log,
 		)
+
+		wireframe.Register[PingProxyPayload](
+			pnl,
+			"daemon.ping_proxy",
+			wireframe.Spec{
+				Access: wireframe.AccessWrite,
+				Help:   "Check TCP reachability of a proxy URL",
+			},
+			nil,
+			h.pingProxy,
+		)
 	})
 }
