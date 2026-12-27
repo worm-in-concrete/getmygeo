@@ -158,7 +158,19 @@ type Sandbox struct {
 // Returns an error if any configured root cannot be created or
 // opened. If construction fails partway through, every root that
 // was already opened is closed before returning.
+// RootOpener opens a configured root directory for cat and returns a kernel-
+// confined *os.Root. Privilege-separated children supply an opener backed by
+// broker SCM_RIGHTS descriptor passing so ancestor directory traverse modes do
+// not block access to configured roots.
+type RootOpener func(cat Category, path string) (*os.Root, error)
+
 func New(r Roots) (*Sandbox, error) {
+	return NewWithOpener(r, nil)
+}
+
+// NewWithOpener opens a sandbox with the given roots using opener when non-nil,
+// or local os.OpenRoot (creating missing non-Input roots) when opener is nil.
+func NewWithOpener(r Roots, opener RootOpener) (*Sandbox, error) {
 	sb := &Sandbox{}
 
 	catList := []struct {
@@ -198,37 +210,53 @@ func New(r Roots) (*Sandbox, error) {
 			}
 			cleaned := filepath.Clean(p)
 
-			// Input roots are read-only and user-managed; never try to
-			// create them as a side effect of daemon startup.
-			if e.cat != Input {
-				if _, err := os.Stat(cleaned); err != nil {
-					if !errors.Is(err, os.ErrNotExist) {
-						sb.Close()
-						logging.L.Error("sandbox: cannot access root",
-							"category", e.cat.String(),
-							"path", cleaned,
-							"err", err)
-						return nil, fmt.Errorf("sandbox: access root %s: %w", cleaned, err)
-					}
-					if err := os.MkdirAll(cleaned, 0755); err != nil {
-						sb.Close()
-						logging.L.Error("sandbox: cannot create root",
-							"category", e.cat.String(),
-							"path", cleaned,
-							"err", err)
-						return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+			var (
+				root *os.Root
+				err  error
+			)
+			if opener != nil {
+				root, err = opener(e.cat, cleaned)
+				if err != nil {
+					sb.Close()
+					logging.L.Error("sandbox: cannot open root",
+						"category", e.cat.String(),
+						"path", cleaned,
+						"err", err)
+					return nil, fmt.Errorf("sandbox: open root %s: %w", cleaned, err)
+				}
+			} else {
+				// Input roots are read-only and user-managed; never try to
+				// create them as a side effect of daemon startup.
+				if e.cat != Input {
+					if _, err := os.Stat(cleaned); err != nil {
+						if !errors.Is(err, os.ErrNotExist) {
+							sb.Close()
+							logging.L.Error("sandbox: cannot access root",
+								"category", e.cat.String(),
+								"path", cleaned,
+								"err", err)
+							return nil, fmt.Errorf("sandbox: access root %s: %w", cleaned, err)
+						}
+						if err := os.MkdirAll(cleaned, 0755); err != nil {
+							sb.Close()
+							logging.L.Error("sandbox: cannot create root",
+								"category", e.cat.String(),
+								"path", cleaned,
+								"err", err)
+							return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+						}
 					}
 				}
-			}
 
-			root, err := os.OpenRoot(cleaned)
-			if err != nil {
-				sb.Close()
-				logging.L.Error("sandbox: cannot open root",
-					"category", e.cat.String(),
-					"path", cleaned,
-					"err", err)
-				return nil, fmt.Errorf("sandbox: open root %s: %w", cleaned, err)
+				root, err = os.OpenRoot(cleaned)
+				if err != nil {
+					sb.Close()
+					logging.L.Error("sandbox: cannot open root",
+						"category", e.cat.String(),
+						"path", cleaned,
+						"err", err)
+					return nil, fmt.Errorf("sandbox: open root %s: %w", cleaned, err)
+				}
 			}
 
 			sb.roots[e.cat] = append(sb.roots[e.cat], root)

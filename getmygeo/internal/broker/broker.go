@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -105,7 +106,24 @@ func (b *Broker) ServeIPC(ctx context.Context, conn io.ReadWriter) error {
 			return err
 		}
 
-		resp := b.handleRequest(req)
+		resp, fd := b.handleRequestWithFD(req)
+		if fd != nil {
+			f, ok := conn.(*os.File)
+			if !ok {
+				_ = fd.Close()
+				resp = Response{OK: false, Error: "ipc transport does not support fd passing"}
+			} else {
+				sendErr := b.writeRespWithFD(f, resp, int(fd.Fd()))
+				_ = fd.Close()
+				if sendErr != nil {
+					if ctx.Err() != nil || errors.Is(sendErr, io.EOF) || errors.Is(sendErr, net.ErrClosed) {
+						return nil
+					}
+					return sendErr
+				}
+				continue
+			}
+		}
 		if err := b.writeResp(conn, resp); err != nil {
 			if ctx.Err() != nil || errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
 				return nil
@@ -119,6 +137,19 @@ func (b *Broker) writeResp(w io.Writer, resp Response) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return writeJSONLine(w, resp)
+}
+
+func (b *Broker) writeRespWithFD(w *os.File, resp Response, fd int) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return SendJSONWithFD(w, resp, fd)
+}
+
+func (b *Broker) handleRequestWithFD(req Request) (Response, *os.File) {
+	if req.Op == OpOpenRoot {
+		return b.handleOpenRoot(req)
+	}
+	return b.handleRequest(req), nil
 }
 
 func (b *Broker) handleRequest(req Request) Response {
@@ -153,6 +184,75 @@ func (b *Broker) handleRequest(req Request) Response {
 	default:
 		return Response{OK: false, Error: "unknown operation"}
 	}
+}
+
+func (b *Broker) handleOpenRoot(req Request) (Response, *os.File) {
+	if err := validatePathField("path", req.Path); err != nil {
+		return Response{OK: false, Error: err.Error()}, nil
+	}
+	cleaned := filepath.Clean(req.Path)
+
+	b.cfgMu.Lock()
+	cfg, err := uci.Load(b.configPath)
+	b.cfgMu.Unlock()
+	if err != nil {
+		return Response{OK: false, Error: fmt.Sprintf("load config: %v", err)}, nil
+	}
+
+	allowed, ok := allowedRootsForCategory(cfg, req.Category)
+	if !ok {
+		return Response{OK: false, Error: fmt.Sprintf("unknown category %q", req.Category)}, nil
+	}
+	if !containsCleanPath(allowed, cleaned) {
+		logging.L.Warn("broker: rejected unconfigured root request",
+			"category", req.Category, "path", cleaned)
+		return Response{OK: false, Error: fmt.Sprintf("path %s not configured in %s roots", cleaned, req.Category)}, nil
+	}
+
+	need := AccessWrite | AccessExec
+	if req.Category == "input" {
+		need = AccessRead | AccessExec
+	}
+
+	uid, gid, groups, err := LookupUser(b.user)
+	if err != nil {
+		return Response{OK: false, Error: err.Error()}, nil
+	}
+
+	dirFile, err := OpenDirForUser(cleaned, uid, gid, groups, need)
+	if err != nil {
+		return Response{OK: false, Error: err.Error()}, nil
+	}
+	return Response{OK: true}, dirFile
+}
+
+func allowedRootsForCategory(cfg *uci.Config, category string) ([]string, bool) {
+	switch category {
+	case "tmp":
+		return cfg.TmpDirs, true
+	case "output":
+		return cfg.OutputDirs, true
+	case "configs":
+		return cfg.ConfigDirs, true
+	case "state":
+		return cfg.StateDirs, true
+	case "input":
+		return cfg.InputDirs, true
+	default:
+		return nil, false
+	}
+}
+
+func containsCleanPath(roots []string, target string) bool {
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		if filepath.Clean(r) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *Broker) handleConfigMutate(mut uci.ConfigMutation) error {
@@ -383,6 +483,55 @@ func (c *ChildClient) MutateConfig(ctx context.Context, mut uci.ConfigMutation) 
 		return fmt.Errorf("broker config.mutate: %s", resp.Error)
 	}
 	return nil
+}
+
+// OpenRoot asks the root broker to open a configured sandbox directory and
+// return its directory descriptor over SCM_RIGHTS. The broker validates that
+// path is listed under category in its own trusted UCI config.
+func (c *ChildClient) OpenRoot(ctx context.Context, category, path string) (*os.File, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dead {
+		return nil, errors.New("broker: ipc channel closed")
+	}
+	f, ok := c.rw.(*os.File)
+	if !ok {
+		return nil, errors.New("broker: ipc transport does not support fd passing")
+	}
+	if c.br.Buffered() != 0 {
+		return nil, errors.New("broker: unexpected buffered bytes before sandbox.open_root")
+	}
+
+	if d, ok := ctx.Deadline(); ok {
+		_ = f.SetDeadline(d)
+		defer func() { _ = f.SetDeadline(time.Time{}) }()
+	}
+
+	req := Request{Op: OpOpenRoot, Category: category, Path: path}
+	if err := writeJSONLine(f, req); err != nil {
+		return nil, fmt.Errorf("broker: send %s: %w", req.Op, err)
+	}
+	var resp Response
+	dirFile, err := RecvJSONWithFD(f, &resp)
+	if err != nil {
+		if dirFile != nil {
+			_ = dirFile.Close()
+		}
+		return nil, fmt.Errorf("broker: read %s: %w", req.Op, err)
+	}
+	if !resp.OK {
+		if dirFile != nil {
+			_ = dirFile.Close()
+		}
+		return nil, fmt.Errorf("broker sandbox.open_root: %s", resp.Error)
+	}
+	if dirFile == nil {
+		return nil, errors.New("broker sandbox.open_root: missing directory descriptor")
+	}
+	return dirFile, nil
 }
 
 func (c *ChildClient) call(ctx context.Context, req Request) (Response, error) {

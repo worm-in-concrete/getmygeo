@@ -490,7 +490,7 @@ func runDaemon() {
 
 	// Build the initial environment before anything else touches
 	// the sandbox. If this fails, no partial state is created.
-	env, err := buildEnvironment(cfg)
+	env, err := buildEnvironment(cfg, brokerClient)
 	if err != nil {
 		logging.L.Error("fatal: cannot build environment", "err", err)
 		os.Exit(1)
@@ -525,7 +525,7 @@ func runDaemon() {
 		Files:  state,
 
 		ReloadFn: func() error {
-			return reloadAll(configPath(), state, orchestrator, reloadHooks)
+			return reloadAll(configPath(), state, orchestrator, brokerClient, reloadHooks)
 		},
 		ShutdownFn: stop,
 
@@ -720,14 +720,28 @@ func stateFilePath(cfg *uci.Config) string {
 	return filepath.Join(dir, state.FileName)
 }
 
-func buildEnvironment(cfg *uci.Config) (*orch.Environment, error) {
-	sb, err := sandbox.New(sandbox.Roots{
+func buildEnvironment(cfg *uci.Config, bc *broker.ChildClient) (*orch.Environment, error) {
+	roots := sandbox.Roots{
 		Tmp:     cfg.TmpDirs,
 		Output:  cfg.OutputDirs,
 		Configs: cfg.ConfigDirs,
 		State:   cfg.StateDirs,
 		Input:   cfg.InputDirs,
-	})
+	}
+	var opener sandbox.RootOpener
+	if bc != nil {
+		opener = func(cat sandbox.Category, path string) (*os.Root, error) {
+			octx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			dirFile, err := bc.OpenRoot(octx, cat.String(), path)
+			if err != nil {
+				return nil, err
+			}
+			defer dirFile.Close()
+			return broker.OpenRootFromFD(dirFile)
+		}
+	}
+	sb, err := sandbox.NewWithOpener(roots, opener)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox: %w", err)
 	}
@@ -753,13 +767,13 @@ func buildEnvironment(cfg *uci.Config) (*orch.Environment, error) {
 // continues running with the configuration it had before. The
 // sandbox built here is closed by the orchestrator once the last
 // pipeline run that acquired the previous environment has finished.
-func reloadAll(path string, state *appState, o *orch.Orch, reloadHooks func(*uci.Config)) error {
+func reloadAll(path string, state *appState, o *orch.Orch, bc *broker.ChildClient, reloadHooks func(*uci.Config)) error {
 	cfg, err := uci.Load(path)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	env, err := buildEnvironment(cfg)
+	env, err := buildEnvironment(cfg, brokerClient)
 	if err != nil {
 		return err
 	}
@@ -1013,9 +1027,14 @@ func runCheck() {
 			continue
 		}
 		if hasPrivUser {
-			if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, broker.AccessWrite|broker.AccessExec); err != nil {
+			need := broker.AccessWrite | broker.AccessExec
+			if err := broker.CheckNodeAccess(r, privUID, privGID, privGroups, need); err != nil {
 				checkFailed = true
 				fmt.Printf("  FAIL  %-30s %v\n", r, err)
+				continue
+			}
+			if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, need); err != nil {
+				fmt.Printf("  INFO  %-30s via broker dirfd (%v)\n", r, err)
 				continue
 			}
 		}
@@ -1032,9 +1051,14 @@ func runCheck() {
 				continue
 			}
 			if hasPrivUser {
-				if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, broker.AccessRead|broker.AccessExec); err != nil {
+				need := broker.AccessRead | broker.AccessExec
+				if err := broker.CheckNodeAccess(r, privUID, privGID, privGroups, need); err != nil {
 					checkFailed = true
 					fmt.Printf("  FAIL  %-30s %v\n", r, err)
+					continue
+				}
+				if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, need); err != nil {
+					fmt.Printf("  INFO  %-30s via broker dirfd (%v)\n", r, err)
 					continue
 				}
 			}
@@ -1054,8 +1078,14 @@ func runCheck() {
 					continue
 				}
 				seenLocal[p] = true
-				if err := broker.CheckPathAccess(p, privUID, privGID, privGroups, broker.AccessRead); err != nil {
-					localFail = append(localFail, fmt.Sprintf("  FAIL  %-30s %v", p, err))
+				var accessErr error
+				if isUnderAnyRoot(p, cfg.InputDirs) || isUnderAnyRoot(p, cfg.AllowedRoots()) {
+					accessErr = broker.CheckNodeAccess(p, privUID, privGID, privGroups, broker.AccessRead)
+				} else {
+					accessErr = broker.CheckPathAccess(p, privUID, privGID, privGroups, broker.AccessRead)
+				}
+				if accessErr != nil {
+					localFail = append(localFail, fmt.Sprintf("  FAIL  %-30s %v", p, accessErr))
 				}
 			}
 		}
@@ -1215,4 +1245,18 @@ func runVersion() {
 	fmt.Printf("built:   %s\n", buildDate)
 	fmt.Printf("go:      %s %s/%s\n",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH)
+}
+
+func isUnderAnyRoot(path string, roots []string) bool {
+	cleanP := filepath.Clean(path)
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		cleanR := filepath.Clean(r)
+		if cleanP == cleanR || strings.HasPrefix(cleanP, cleanR+string(os.PathSeparator)) {
+			return true
+		}
+	}
+	return false
 }
