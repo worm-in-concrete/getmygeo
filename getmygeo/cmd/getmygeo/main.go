@@ -79,7 +79,6 @@ var (
 		"max .log size in KiB before rotating into .old (0 disables rotation)")
 	flagLogOldMaxKB = flag.Int("log-old-max-kb", logging.DefaultLogOldMaxKB,
 		"max .old size in KiB; oldest data is discarded (0 disables .old)")
-	flagClearExplicit bool
 	flagNoDropPrivs = flag.Bool("no-drop-privs", false,
 		"run daemon in-process without dropping privileges to daemon_user")
 	flagUser = flag.String("user", "",
@@ -87,6 +86,8 @@ var (
 	flagBrokerChild = flag.Bool("broker-child", false,
 		"internal: run as unprivileged child process spawned by broker")
 )
+
+var flagClearExplicit bool
 
 const (
 	defaultConfigPath     = "/etc/config/getmygeo"
