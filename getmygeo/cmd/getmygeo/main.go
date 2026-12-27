@@ -16,6 +16,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -72,8 +73,12 @@ var (
 		"log format: text|json (overrides config)")
 	flagLogFile = flag.String("logfile", defaultLogPath,
 		"log file path; '-' for syslog, 'stderr' for stderr")
-	flagLogClear = flag.Bool("clear", false,
-		"truncate the log file at startup")
+	flagLogClear = flag.Bool("clear", true,
+		"rotate existing .log into .old and start fresh at startup")
+	flagLogMaxKB = flag.Int("log-max-kb", logging.DefaultLogMaxKB,
+		"max .log size in KiB before rotating into .old (0 disables rotation)")
+	flagLogOldMaxKB = flag.Int("log-old-max-kb", logging.DefaultLogOldMaxKB,
+		"max .old size in KiB; oldest data is discarded (0 disables .old)")
 	flagNoDropPrivs = flag.Bool("no-drop-privs", false,
 		"run daemon in-process without dropping privileges to daemon_user")
 	flagUser = flag.String("user", "",
@@ -81,6 +86,8 @@ var (
 	flagBrokerChild = flag.Bool("broker-child", false,
 		"internal: run as unprivileged child process spawned by broker")
 )
+
+var flagClearExplicit bool
 
 const (
 	defaultConfigPath     = "/etc/config/getmygeo"
@@ -90,8 +97,17 @@ const (
 )
 
 func main() {
+	// Close the inherited read-only executable descriptor immediately in
+	// --broker-child before flag parsing, logging init, or any other work.
+	closeInheritedExeFD()
+
 	flag.Usage = usage
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "clear" {
+			flagClearExplicit = true
+		}
+	})
 
 	// Apply a fallback timezone from the OpenWRT configuration
 	// before any code touches time.Now. Go reads TZ from the
@@ -153,7 +169,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr,
 		"Usage: getmygeo [-c config] [-s socket] [--rpcd-socket path] [-debug] [-format text|json]")
 	fmt.Fprintln(os.Stderr,
-		"                 [-logfile path|-|stderr] [-clear] [--no-drop-privs] [--user name] <command> [args]")
+		"                 [-logfile path|-|stderr] [-clear=true|false] [-log-max-kb N] [-log-old-max-kb N]")
+	fmt.Fprintln(os.Stderr,
+		"                 [--no-drop-privs] [--user name] <command> [args]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Daemon:")
 	fmt.Fprintln(os.Stderr, "  daemon              run the daemon in the foreground")
@@ -380,7 +398,7 @@ func runDaemon() {
 	// Rebuild the logging chain around the loaded config. The old
 	// sink from main is a stderr WriterSink with a no-op Close, so
 	// dropping the reference to it leaks nothing.
-	sink, logFile := pickSink()
+	sink := pickSink()
 	defer sink.Close()
 
 	logging.Init(logging.Options{
@@ -417,7 +435,7 @@ func runDaemon() {
 	// Default mode: root broker opens dual sockets, keeps trusted hook config,
 	// and spawns this binary with --broker-child as the unprivileged user.
 	if !*flagBrokerChild && !*flagNoDropPrivs {
-		runBrokerParent(ctx, cfg, logFile)
+		runBrokerParent(ctx, cfg, sink)
 		return
 	}
 
@@ -593,7 +611,7 @@ func runDaemon() {
 	logging.L.Info("daemon stopped")
 }
 
-func runBrokerParent(ctx context.Context, cfg *uci.Config, logFile *os.File) {
+func runBrokerParent(ctx context.Context, cfg *uci.Config, logSink logging.Sink) {
 	userName := *flagUser
 	if userName == "" {
 		userName = cfg.DaemonUser
@@ -623,15 +641,23 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config, logFile *os.File) {
 	}
 
 	childLogArg := *flagLogFile
-	var childLogFile *os.File
-	if logFile != nil {
-		dup, derr := broker.DupFile(logFile)
-		if derr != nil {
-			logging.L.Warn("broker: cannot duplicate log fd for child, falling back to stderr", "err", derr)
+	var (
+		childLogFile *os.File
+		logDone      chan struct{}
+	)
+	if rs, ok := logSink.(*logging.RotatingFileSink); ok {
+		logR, logW, perr := os.Pipe()
+		if perr != nil {
+			logging.L.Warn("broker: cannot open log pipe for child, falling back to stderr", "err", perr)
 			childLogArg = "stderr"
 		} else {
-			childLogFile = dup
+			childLogFile = logW
 			childLogArg = "fd"
+			logDone = make(chan struct{})
+			go func() {
+				defer close(logDone)
+				drainLogPipe(logR, rs)
+			}()
 		}
 	}
 
@@ -656,13 +682,17 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config, logFile *os.File) {
 	}
 	childArgs = append(childArgs, "daemon")
 
-	if err := b.RunChild(ctx, broker.SpawnConfig{
+	runErr := b.RunChild(ctx, broker.SpawnConfig{
 		ChildArgs:     childArgs,
 		AdminListener: adminFile,
 		RpcdListener:  rpcdFile,
 		LogFile:       childLogFile,
-	}); err != nil && ctx.Err() == nil {
-		logging.L.Error("broker: child exited with error", "err", err)
+	})
+	if logDone != nil {
+		<-logDone
+	}
+	if runErr != nil && ctx.Err() == nil {
+		logging.L.Error("broker: child exited with error", "err", runErr)
 		os.Exit(1)
 	}
 	logging.L.Info("broker stopped")
@@ -811,60 +841,108 @@ func parseInheritedFD(envName string, fallback uintptr) uintptr {
 	return uintptr(n)
 }
 
-// pickSink selects the logging destination and returns the backing *os.File
-// when logging to a regular file path so the broker can share its descriptor
-// with the unprivileged child without reopening the file.
-func pickSink() (logging.Sink, *os.File) {
+// pickSink selects the logging destination. Regular file paths use a
+// RotatingFileSink (.log -> .old with independent size limits); the root
+// broker feeds child logs into it through a pipe so rotation stays atomic
+// and the child never needs write access to /var/log.
+func pickSink() logging.Sink {
 	switch *flagLogFile {
 	case "-":
-		if *flagLogClear {
+		if flagClearExplicit && *flagLogClear {
 			logging.L.Warn("--clear ignored with --logfile=-")
 		}
 		sink, err := logging.NewSyslogSink("getmygeo", syslog.LOG_DAEMON)
 		if err != nil {
 			fmt.Fprintf(os.Stderr,
 				"syslog unavailable: %v. Falling back to stderr.\n", err)
-			return logging.NewStderrSink(), nil
+			return logging.NewStderrSink()
 		}
-		return sink, nil
+		return sink
 
 	case "stderr":
-		if *flagLogClear {
+		if flagClearExplicit && *flagLogClear {
 			logging.L.Warn("--clear ignored with --logfile=stderr")
 		}
-		return logging.NewStderrSink(), nil
+		return logging.NewStderrSink()
 
 	case "fd":
 		if !*flagBrokerChild {
 			fmt.Fprintln(os.Stderr,
 				"-logfile fd is only valid with --broker-child. Falling back to stderr.")
-			return logging.NewStderrSink(), nil
+			return logging.NewStderrSink()
 		}
 		fd := parseInheritedFD("GETMYGEO_LOG_FD", 6)
 		f := os.NewFile(fd, "broker-log")
 		if f == nil {
 			fmt.Fprintf(os.Stderr,
 				"invalid inherited log fd %d. Falling back to stderr.\n", fd)
-			return logging.NewStderrSink(), nil
+			return logging.NewStderrSink()
 		}
-		return logging.NewOwnedWriterSink(f), nil
+		return logging.NewOwnedWriterSink(f)
 	}
 
-	flags := os.O_CREATE | os.O_WRONLY
-	if *flagLogClear {
-		flags |= os.O_TRUNC
-	} else {
-		flags |= os.O_APPEND
+	maxKB := *flagLogMaxKB
+	if maxKB < 0 {
+		maxKB = 0
+	}
+	oldMaxKB := *flagLogOldMaxKB
+	if oldMaxKB < 0 {
+		oldMaxKB = 0
 	}
 
-	file, err := os.OpenFile(*flagLogFile, flags, 0644)
+	sink, err := logging.OpenRotatingFileSink(logging.RotatingOptions{
+		Path:         *flagLogFile,
+		MaxBytes:     int64(maxKB) * 1024,
+		OldMaxBytes:  int64(oldMaxKB) * 1024,
+		RotateOnOpen: *flagLogClear,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
 			"cannot open %s: %v. Falling back to stderr.\n",
 			*flagLogFile, err)
-		return logging.NewStderrSink(), nil
+		return logging.NewStderrSink()
 	}
-	return logging.NewOwnedWriterSink(file), file
+	return sink
+}
+
+func drainLogPipe(r *os.File, sink logging.Sink) {
+	defer r.Close()
+	br := bufio.NewReaderSize(r, 8192)
+	for {
+		line, err := br.ReadSlice('\n')
+		if len(line) > 0 {
+			_, _ = sink.Write(line)
+		}
+		if err != nil {
+			if err == bufio.ErrBufferFull {
+				continue
+			}
+			return
+		}
+	}
+}
+
+func closeInheritedExeFD() {
+	isChild := false
+	for _, arg := range os.Args[1:] {
+		if arg == "--broker-child" || arg == "-broker-child" {
+			isChild = true
+			break
+		}
+	}
+	if !isChild {
+		return
+	}
+	raw := os.Getenv("GETMYGEO_EXE_FD")
+	if raw == "" {
+		return
+	}
+	_ = os.Unsetenv("GETMYGEO_EXE_FD")
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 3 {
+		return
+	}
+	broker.CloseFD(n)
 }
 
 // pickFormat selects the log format.
@@ -1108,9 +1186,11 @@ func runCheck() {
 	} else {
 		fmt.Printf("  OK    daemon_user=%s (uid=%d, gid=%d)\n", userName, privUID, privGID)
 		if exe, err := os.Executable(); err == nil {
-			if err := broker.CheckPathAccess(exe, privUID, privGID, privGroups, broker.AccessExec); err != nil {
+			if err := broker.CheckNodeAccess(exe, privUID, privGID, privGroups, broker.AccessExec); err != nil {
 				checkFailed = true
 				fmt.Printf("  FAIL  executable=%s %v\n", exe, err)
+			} else if err := broker.CheckPathAccess(exe, privUID, privGID, privGroups, broker.AccessExec); err != nil {
+				fmt.Printf("  INFO  executable=%s via broker exe fd (%v)\n", exe, err)
 			} else {
 				fmt.Printf("  OK    executable=%s\n", exe)
 			}

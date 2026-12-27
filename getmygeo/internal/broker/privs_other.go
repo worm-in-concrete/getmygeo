@@ -73,3 +73,14 @@ func SendJSONWithFD(*os.File, any, int) error {
 func RecvJSONWithFD(*os.File, any) (*os.File, error) {
 	return nil, ErrUnsupported
 }
+
+// CloseFD is a no-op on non-Linux hosts.
+func CloseFD(int) {}
+
+func shouldUseExeFD() bool {
+	return false
+}
+
+func openExecutableRO(string) (*os.File, error) {
+	return nil, ErrUnsupported
+}

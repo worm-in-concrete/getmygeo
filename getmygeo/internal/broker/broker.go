@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -310,20 +311,48 @@ func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
 		}
 	}
 
-	cmd := exec.Command(exe, sc.ChildArgs...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
 	extraFiles := []*os.File{childSock, sc.AdminListener, sc.RpcdListener}
-	childEnv := append(os.Environ(),
+	brokerEnv := []string{
 		"GETMYGEO_BROKER_FD=3",
 		"GETMYGEO_ADMIN_FD=4",
 		"GETMYGEO_RPCD_FD=5",
-	)
+	}
 	if sc.LogFile != nil {
 		extraFiles = append(extraFiles, sc.LogFile)
-		childEnv = append(childEnv, "GETMYGEO_LOG_FD=6")
+		brokerEnv = append(brokerEnv, "GETMYGEO_LOG_FD=6")
 	}
-	cmd.Env = childEnv
+
+	var exeFile *os.File
+	execPath := exe
+	if shouldUseExeFD() {
+		f, oerr := openExecutableRO(exe)
+		if oerr != nil {
+			childSock.Close()
+			if sc.AdminListener != nil {
+				sc.AdminListener.Close()
+			}
+			if sc.RpcdListener != nil {
+				sc.RpcdListener.Close()
+			}
+			if sc.LogFile != nil {
+				sc.LogFile.Close()
+			}
+			return fmt.Errorf("broker: open executable: %w", oerr)
+		}
+		exeFile = f
+		exeFD := 3 + len(extraFiles)
+		extraFiles = append(extraFiles, exeFile)
+		execPath = fmt.Sprintf("/proc/self/fd/%d", exeFD)
+		brokerEnv = append(brokerEnv, fmt.Sprintf("GETMYGEO_EXE_FD=%d", exeFD))
+	}
+
+	cmd := exec.Command(execPath, sc.ChildArgs...)
+	if exeFile != nil && len(cmd.Args) > 0 {
+		cmd.Args[0] = exe
+	}
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	cmd.Env = filterChildEnv(os.Environ(), brokerEnv)
 	cmd.ExtraFiles = extraFiles
 	setChildCredentials(cmd, uid, gid, groups)
 
@@ -338,6 +367,9 @@ func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
 		if sc.LogFile != nil {
 			sc.LogFile.Close()
 		}
+		if exeFile != nil {
+			exeFile.Close()
+		}
 		return fmt.Errorf("broker: start child: %w", err)
 	}
 	// Child owns its copies of the inherited descriptors now.
@@ -350,6 +382,9 @@ func (b *Broker) RunChild(ctx context.Context, sc SpawnConfig) error {
 	}
 	if sc.LogFile != nil {
 		sc.LogFile.Close()
+	}
+	if exeFile != nil {
+		exeFile.Close()
 	}
 
 	logging.L.Info("broker: child started",
@@ -559,4 +594,41 @@ func (c *ChildClient) call(ctx context.Context, req Request) (Response, error) {
 		return Response{}, fmt.Errorf("broker: read %s: %w", req.Op, err)
 	}
 	return resp, nil
+}
+
+// allowedChildEnvKeys restricts variables inherited from the root broker
+// environment so secrets, tokens, LD_PRELOAD, GODEBUG, and spoofed
+// GETMYGEO_* descriptors are never passed to the unprivileged child.
+var allowedChildEnvKeys = map[string]bool{
+	"PATH":          true,
+	"HOME":          true,
+	"TZ":            true,
+	"LANG":          true,
+	"LC_ALL":        true,
+	"GOMEMLIMIT":    true,
+	"GOGC":          true,
+	"SSL_CERT_FILE": true,
+	"SSL_CERT_DIR":  true,
+	"HTTP_PROXY":    true,
+	"HTTPS_PROXY":   true,
+	"NO_PROXY":      true,
+	"ALL_PROXY":     true,
+	"http_proxy":    true,
+	"https_proxy":   true,
+	"no_proxy":      true,
+	"all_proxy":     true,
+}
+
+func filterChildEnv(environ, extra []string) []string {
+	out := make([]string, 0, len(extra)+8)
+	for _, entry := range environ {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		if allowedChildEnvKeys[k] {
+			out = append(out, entry)
+		}
+	}
+	return append(out, extra...)
 }

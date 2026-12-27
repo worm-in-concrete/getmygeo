@@ -411,3 +411,40 @@ func RecvJSONWithFD(conn *os.File, dst any) (*os.File, error) {
 		}
 	}
 }
+
+// CloseFD closes a raw inherited descriptor (e.g. GETMYGEO_EXE_FD in the child).
+func CloseFD(fd int) {
+	if fd >= 0 {
+		_ = syscall.Close(fd)
+	}
+}
+
+// shouldUseExeFD reports whether /proc/self/fd is available for executing an
+// already-opened binary descriptor without traversing restricted parent dirs.
+func shouldUseExeFD() bool {
+	info, err := os.Stat("/proc/self/fd")
+	return err == nil && info.IsDir()
+}
+
+// openExecutableRO opens path strictly read-only (O_RDONLY) and verifies it is
+// a regular file with at least one execute bit set.
+func openExecutableRO(path string) (*os.File, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("executable %s is not a regular file", path)
+	}
+	if info.Mode().Perm()&0o111 == 0 {
+		_ = f.Close()
+		return nil, fmt.Errorf("executable %s has no execute bit set", path)
+	}
+	return f, nil
+}
