@@ -97,7 +97,7 @@ if ($LocalHash -eq $RemoteHash) {
 # Step 5: Permissions and Start
 # ─────────────────────────────────────────────────────────────────────────
 Write-Host "4. Starting service..." -ForegroundColor Yellow
-ssh $SSH_Target "chmod +x $RemotePath && /etc/init.d/$ServiceName start"
+ssh $SSH_Target "chmod 0755 $RemotePath && /etc/init.d/$ServiceName start"
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[-] Error: Failed to start service." -ForegroundColor Red
