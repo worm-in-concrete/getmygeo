@@ -291,14 +291,14 @@ func (h *Handlers) pingProxy(
 }
 
 func parseProxyTarget(raw string) (scheme, addr string, err error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", "", fmt.Errorf("proxy URL is empty")
-	}
 	for _, r := range raw {
 		if r < 0x20 || r == 0x7f {
 			return "", "", fmt.Errorf("proxy URL contains control characters")
 		}
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", fmt.Errorf("proxy URL is empty")
 	}
 
 	u, err := url.Parse(raw)
