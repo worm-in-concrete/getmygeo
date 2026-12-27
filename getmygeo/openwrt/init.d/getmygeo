@@ -11,12 +11,18 @@ start_service() {
 	local no_drop_privs=""
 	local rpcd_sock=""
 	local logfile=""
+	local log_clear=""
+	local log_max_kb=""
+	local log_old_max_kb=""
 	local daemon_user=""
 	[ -r /etc/default/getmygeo ] && . /etc/default/getmygeo
 	[ -z "$memlimit" ] && memlimit="${GOMEMLIMIT:-}"
 	[ -z "$no_drop_privs" ] && no_drop_privs="${GETMYGEO_NO_DROP_PRIVS:-}"
 	[ -z "$rpcd_sock" ] && rpcd_sock="${GETMYGEO_RPCD_SOCK:-}"
 	[ -z "$logfile" ] && logfile="${GETMYGEO_LOGFILE:-stderr}"
+	[ -z "$log_clear" ] && log_clear="${GETMYGEO_LOG_CLEAR:-1}"
+	[ -z "$log_max_kb" ] && log_max_kb="${GETMYGEO_LOG_MAX_KB:-}"
+	[ -z "$log_old_max_kb" ] && log_old_max_kb="${GETMYGEO_LOG_OLD_MAX_KB:-}"
 	[ -z "$daemon_user" ] && daemon_user="${GETMYGEO_USER:-}"
 
 	local privsep=1
@@ -68,6 +74,17 @@ start_service() {
 
 	procd_open_instance getmygeo
 	procd_set_param command "$PROG" -logfile "$logfile"
+	if [ "$log_clear" = "0" ] || [ "$log_clear" = "false" ]; then
+		procd_append_param command -clear=false
+	else
+		procd_append_param command -clear
+	fi
+	if [ -n "$log_max_kb" ]; then
+		procd_append_param command -log-max-kb "$log_max_kb"
+	fi
+	if [ -n "$log_old_max_kb" ]; then
+		procd_append_param command -log-old-max-kb "$log_old_max_kb"
+	fi
 	if [ "$privsep" = "0" ]; then
 		procd_append_param command --no-drop-privs
 	fi
