@@ -36,7 +36,11 @@ define Build/Compile
 endef
 
 define Package/luci-app-getmygeo/install
-	$(CP) $(PKG_BUILD_DIR)/* $(1)/
+	$(INSTALL_DIR) $(1)/usr $(1)/www
+	$(CP) $(PKG_BUILD_DIR)/usr/. $(1)/usr/
+	$(CP) $(PKG_BUILD_DIR)/www/. $(1)/www/
+	find $(1)/usr $(1)/www -type d -exec chmod 0755 {} +
+	find $(1)/usr $(1)/www -type f -exec chmod 0644 {} +
 endef
 
 define Package/luci-app-getmygeo/postinst
