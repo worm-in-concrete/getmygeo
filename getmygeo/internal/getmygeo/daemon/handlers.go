@@ -2,7 +2,12 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"net"
+	"net/url"
 	"runtime"
+	"strconv"
+	"strings"
 	"time"
 
 	"getmygeo/internal/getmygeo/app"
@@ -240,4 +245,91 @@ func emitPanic(ctx context.Context, msg string) {
 		defer logging.Recover(ctx)
 		panic(msg)
 	}()
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  daemon.ping_proxy
+// ─────────────────────────────────────────────────────────────────────────
+
+const pingProxyTimeout = 5 * time.Second
+
+// pingProxy validates a proxy URL and performs a bounded TCP dial to its
+// endpoint. It deliberately avoids sending an HTTP request through the proxy
+// so the check works offline, does not leak traffic to external hosts, and
+// strictly restricts schemes to the ones supported by the pipeline transport.
+func (h *Handlers) pingProxy(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p PingProxyPayload,
+) wireframe.Response {
+	scheme, addr, err := parseProxyTarget(p.Proxy)
+	if err != nil {
+		return wireframe.NewError(err)
+	}
+
+	dctx, cancel := context.WithTimeout(ctx, pingProxyTimeout)
+	defer cancel()
+
+	start := time.Now()
+	var d net.Dialer
+	conn, err := d.DialContext(dctx, "tcp", addr)
+	if err != nil {
+		logging.L.DebugContext(ctx, "daemon: ping_proxy failed",
+			"addr", addr, "scheme", scheme, "caller", caller.String(), "err", err)
+		return wireframe.NewErrorf("proxy unreachable (%s): %v", addr, err)
+	}
+	_ = conn.Close()
+	latency := time.Since(start).Milliseconds()
+
+	logging.L.DebugContext(ctx, "daemon: ping_proxy ok",
+		"addr", addr, "scheme", scheme, "latency_ms", latency, "caller", caller.String())
+	return wireframe.NewData(PingProxyResponse{
+		Addr:      addr,
+		Scheme:    scheme,
+		LatencyMS: latency,
+	})
+}
+
+func parseProxyTarget(raw string) (scheme, addr string, err error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", "", fmt.Errorf("proxy URL contains control characters")
+		}
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", fmt.Errorf("proxy URL is empty")
+	}
+
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	scheme = strings.ToLower(u.Scheme)
+	var defaultPort string
+	switch scheme {
+	case "http":
+		defaultPort = "80"
+	case "https":
+		defaultPort = "443"
+	case "socks5", "socks5h":
+		defaultPort = "1080"
+	default:
+		return "", "", fmt.Errorf("unsupported proxy scheme %q", u.Scheme)
+	}
+
+	host := u.Hostname()
+	if host == "" {
+		return "", "", fmt.Errorf("proxy URL is missing host")
+	}
+	port := u.Port()
+	if port == "" {
+		port = defaultPort
+	} else {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return "", "", fmt.Errorf("invalid proxy port %q", port)
+		}
+	}
+	return scheme, net.JoinHostPort(host, port), nil
 }

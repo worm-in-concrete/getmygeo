@@ -17,7 +17,9 @@ config global 'main'
 	# option user_agent 'getmygeo'
 
 config sandbox 'limits'
-	option path_tmp_dir '/tmp/getmygeo'
+	# Default points to persistent storage (not RAM/tmpfs). On routers with
+	# ample RAM you can switch to '/tmp/getmygeo' to reduce flash wear.
+	option path_tmp_dir '/etc/getmygeo/tmp'
 	option path_output_dir '/usr/share/v2ray'
 	option path_configs_dir '/etc/sing-box'
 	option path_state_dir '/var/lib/getmygeo'

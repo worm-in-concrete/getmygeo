@@ -220,6 +220,10 @@ return view.extend({
             version: versionRes.ok ? versionRes.resp : null,
             versionError: versionRes.ok ? null : versionRes.err,
 
+            onPingProxy: function (proxyUrl) {
+                return api.call('daemon.ping_proxy', { proxy: proxyUrl });
+            },
+
             onReset: function () {
                 if (typeof uci.reset === 'function') {
                     uci.reset();
