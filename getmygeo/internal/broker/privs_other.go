@@ -36,3 +36,15 @@ func isRoot() bool {
 func DupFile(*os.File) (*os.File, error) {
 	return nil, ErrUnsupported
 }
+
+// POSIX permission bit masks for CheckPathAccess.
+const (
+	AccessRead  uint32 = 0o4
+	AccessWrite uint32 = 0o2
+	AccessExec  uint32 = 0o1
+)
+
+// CheckPathAccess is a no-op on non-Linux hosts.
+func CheckPathAccess(string, uint32, uint32, []uint32, uint32) error {
+	return nil
+}
