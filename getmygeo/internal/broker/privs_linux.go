@@ -7,8 +7,17 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+)
+
+// POSIX permission bit masks for CheckPathAccess.
+const (
+	AccessRead  uint32 = 0o4
+	AccessWrite uint32 = 0o2
+	AccessExec  uint32 = 0o1
 )
 
 // LookupUser resolves a local Unix user into numeric UID/GID and
@@ -96,4 +105,100 @@ func DupFile(f *os.File) (*os.File, error) {
 		return nil, fmt.Errorf("broker: dup fd: %w", err)
 	}
 	return os.NewFile(uintptr(fd), f.Name()), nil
+}
+
+// CheckPathAccess verifies that the given numeric uid/gid (and supplementary
+// groups) can traverse every parent directory of path and holds the requested
+// permission bits (AccessRead/AccessWrite/AccessExec) on path itself.
+func CheckPathAccess(path string, uid, gid uint32, groups []uint32, need uint32) error {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", path, err)
+	}
+
+	// Check execute (traverse) bit on every ancestor directory from / down.
+	parent := filepath.Dir(abs)
+	var ancestors []string
+	for {
+		ancestors = append(ancestors, parent)
+		next := filepath.Dir(parent)
+		if next == parent {
+			break
+		}
+		parent = next
+	}
+	for i := len(ancestors) - 1; i >= 0; i-- {
+		dir := ancestors[i]
+		if dir == abs {
+			continue
+		}
+		if err := checkNodeAccess(dir, uid, gid, groups, AccessExec); err != nil {
+			return fmt.Errorf("parent %s: %w", dir, err)
+		}
+	}
+
+	return checkNodeAccess(abs, uid, gid, groups, need)
+}
+
+func checkNodeAccess(path string, uid, gid uint32, groups []uint32, need uint32) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	mode := uint32(info.Mode().Perm())
+	if missing := missingPermBits(mode, st.Uid, st.Gid, uid, gid, groups, need); missing != 0 {
+		return fmt.Errorf("mode %04o (owner %d:%d), missing %s for uid=%d gid=%d",
+			mode, st.Uid, st.Gid, formatAccessBits(missing), uid, gid)
+	}
+	return nil
+}
+
+func missingPermBits(mode, fileUID, fileGID, uid, gid uint32, groups []uint32, need uint32) uint32 {
+	if uid == 0 {
+		// Root bypasses r/w checks; exec requires at least one x bit.
+		if (need&AccessExec) != 0 && (mode&0o111) == 0 {
+			return AccessExec
+		}
+		return 0
+	}
+	var granted uint32
+	switch {
+	case uid == fileUID:
+		granted = (mode >> 6) & 0o7
+	case inGroup(fileGID, gid, groups):
+		granted = (mode >> 3) & 0o7
+	default:
+		granted = mode & 0o7
+	}
+	return need &^ granted
+}
+
+func inGroup(fileGID, primaryGID uint32, groups []uint32) bool {
+	if fileGID == primaryGID {
+		return true
+	}
+	for _, g := range groups {
+		if g == fileGID {
+			return true
+		}
+	}
+	return false
+}
+
+func formatAccessBits(bits uint32) string {
+	var parts []string
+	if bits&AccessRead != 0 {
+		parts = append(parts, "read")
+	}
+	if bits&AccessWrite != 0 {
+		parts = append(parts, "write")
+	}
+	if bits&AccessExec != 0 {
+		parts = append(parts, "execute")
+	}
+	return strings.Join(parts, "/")
 }

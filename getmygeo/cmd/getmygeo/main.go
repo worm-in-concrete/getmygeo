@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -983,12 +984,40 @@ func runCheck() {
 		fmt.Printf("  [input]   %s (read-only)\n", r)
 	}
 
+	checkFailed := false
+	var (
+		privUID     uint32
+		privGID     uint32
+		privGroups  []uint32
+		hasPrivUser bool
+		userErr     error
+	)
+	userName := *flagUser
+	if userName == "" {
+		userName = cfg.DaemonUser
+	}
+	if userName == "" {
+		userName = uci.DefaultDaemonUser
+	}
+	if !*flagNoDropPrivs {
+		privUID, privGID, privGroups, userErr = broker.LookupUser(userName)
+		hasPrivUser = userErr == nil
+	}
+
 	fmt.Println()
 	fmt.Println("sandbox write access:")
 	for _, r := range cfg.AllowedRoots() {
 		if err := probeWritable(r); err != nil {
+			checkFailed = true
 			fmt.Printf("  FAIL  %-30s %v\n", r, err)
 			continue
+		}
+		if hasPrivUser {
+			if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, broker.AccessWrite|broker.AccessExec); err != nil {
+				checkFailed = true
+				fmt.Printf("  FAIL  %-30s %v\n", r, err)
+				continue
+			}
 		}
 		fmt.Printf("  OK    %s\n", r)
 	}
@@ -998,26 +1027,64 @@ func runCheck() {
 		fmt.Println("sandbox read access:")
 		for _, r := range cfg.InputDirs {
 			if err := probeReadable(r); err != nil {
+				checkFailed = true
 				fmt.Printf("  FAIL  %-30s %v\n", r, err)
 				continue
+			}
+			if hasPrivUser {
+				if err := broker.CheckPathAccess(r, privUID, privGID, privGroups, broker.AccessRead|broker.AccessExec); err != nil {
+					checkFailed = true
+					fmt.Printf("  FAIL  %-30s %v\n", r, err)
+					continue
+				}
 			}
 			fmt.Printf("  OK    %s\n", r)
 		}
 	}
 
+	if hasPrivUser {
+		seenLocal := make(map[string]bool)
+		var localFail []string
+		for i := range cfg.Lists {
+			l := &cfg.Lists[i]
+			allSrc := append([]string{l.URL}, l.Sources...)
+			for _, raw := range allSrc {
+				p := strings.TrimPrefix(raw, "file://")
+				if !filepath.IsAbs(p) || seenLocal[p] {
+					continue
+				}
+				seenLocal[p] = true
+				if err := broker.CheckPathAccess(p, privUID, privGID, privGroups, broker.AccessRead); err != nil {
+					localFail = append(localFail, fmt.Sprintf("  FAIL  %-30s %v", p, err))
+				}
+			}
+		}
+		if len(localFail) > 0 {
+			checkFailed = true
+			fmt.Println()
+			fmt.Println("local sources:")
+			for _, line := range localFail {
+				fmt.Println(line)
+			}
+		}
+	}
+
 	fmt.Println()
 	fmt.Println("privilege separation:")
-	userName := *flagUser
-	if userName == "" {
-		userName = cfg.DaemonUser
-	}
-	if userName == "" {
-		userName = uci.DefaultDaemonUser
-	}
-	if uid, gid, _, err := broker.LookupUser(userName); err != nil {
-		fmt.Printf("  WARN  daemon_user=%s (%v)\n", userName, err)
+	if *flagNoDropPrivs {
+		fmt.Println("  INFO  disabled (--no-drop-privs)")
+	} else if userErr != nil {
+		fmt.Printf("  WARN  daemon_user=%s (%v)\n", userName, userErr)
 	} else {
-		fmt.Printf("  OK    daemon_user=%s (uid=%d, gid=%d)\n", userName, uid, gid)
+		fmt.Printf("  OK    daemon_user=%s (uid=%d, gid=%d)\n", userName, privUID, privGID)
+		if exe, err := os.Executable(); err == nil {
+			if err := broker.CheckPathAccess(exe, privUID, privGID, privGroups, broker.AccessExec); err != nil {
+				checkFailed = true
+				fmt.Printf("  FAIL  executable=%s %v\n", exe, err)
+			} else {
+				fmt.Printf("  OK    executable=%s\n", exe)
+			}
+		}
 	}
 	if gid, err := broker.LookupGroup("rpcd"); err != nil {
 		fmt.Printf("  INFO  group=rpcd not found (%v); OK when rpcd runs as root\n", err)
@@ -1068,7 +1135,7 @@ func runCheck() {
 			state, l.Name, l.Type, l.OutType, when, l.TargetPath(cfg))
 	}
 
-	if hookFailed {
+	if checkFailed || hookFailed {
 		os.Exit(1)
 	}
 }

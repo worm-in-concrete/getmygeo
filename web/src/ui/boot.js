@@ -54,6 +54,7 @@ export function createApp({ root, api, actions }) {
     });
 
     const refreshInflight = new Set();
+    const refreshPending = new Set();
 
     function shouldRefreshMeta(event) {
         if (!event || event.task !== 'list.update' || !event.payload || !event.payload.name) {
@@ -61,7 +62,7 @@ export function createApp({ root, api, actions }) {
         }
         var phase = event.payload.phase;
         if (event.state === 'success') {
-            if (phase === 'deploy') return true;
+            if (phase === 'pipeline' || phase === 'deploy') return true;
             if (phase === 'download' && event.payload.msg === 'not modified') return true;
         }
         if (event.state === 'failure' && phase === 'pipeline') {
@@ -71,7 +72,11 @@ export function createApp({ root, api, actions }) {
     }
 
     function refreshListMeta(name) {
-        if (!name || refreshInflight.has(name) || typeof api.call !== 'function') return;
+        if (!name || typeof api.call !== 'function') return;
+        if (refreshInflight.has(name)) {
+            refreshPending.add(name);
+            return;
+        }
         refreshInflight.add(name);
         api.call('list.get', { name: name }).then(function (resp) {
             if (!resp || resp.ok !== true || !resp.data || !resp.data.list) return;
@@ -87,6 +92,9 @@ export function createApp({ root, api, actions }) {
             log.warn('boot: list.get refresh failed', name, err);
         }).then(function () {
             refreshInflight.delete(name);
+            if (refreshPending.delete(name)) {
+                refreshListMeta(name);
+            }
         });
     }
 
@@ -127,7 +135,11 @@ export function createApp({ root, api, actions }) {
         const spec = parseComplete(completeAttr);
 
         const task = tasks.create(tag, payload, function (t, event) {
-            if (event.state === 'failure' || matchesComplete(event, spec)) {
+            var isPipelineDone = tag === 'list.update' &&
+                event.state === 'success' &&
+                event.payload &&
+                event.payload.phase === 'pipeline';
+            if (event.state === 'failure' || isPipelineDone || matchesComplete(event, spec)) {
                 log.debug('boot: task done', tag, event.state,
                     event.payload && event.payload.phase);
                 tasks.remove(t);
