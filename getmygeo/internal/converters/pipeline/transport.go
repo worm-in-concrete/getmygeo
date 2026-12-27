@@ -60,3 +60,31 @@ func buildBaseTransport(cfg transportConfig) (*http.Transport, error) {
 	}
 	return tr, nil
 }
+
+// NewProxyHTTPClient builds an *http.Client configured to reach targets
+// through proxyURL (http, https, socks5, or socks5h) without keep-alives or
+// automatic redirects. Callers use it for bounded diagnostics such as
+// daemon.ping_proxy without duplicating the SOCKS5/HTTP proxy transport.
+func NewProxyHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
+	tr, err := buildBaseTransport(transportConfig{
+		proxy:   proxyURL,
+		timeout: timeout,
+	})
+	if err != nil {
+		return nil, err
+	}
+	tr.DisableKeepAlives = true
+	if timeout > 0 && timeout < tr.TLSHandshakeTimeout {
+		tr.TLSHandshakeTimeout = timeout
+	}
+	if timeout > 0 && timeout < tr.ResponseHeaderTimeout {
+		tr.ResponseHeaderTimeout = timeout
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, nil
+}

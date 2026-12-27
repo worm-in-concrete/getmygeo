@@ -388,13 +388,36 @@ export function renderPage(opts) {
                         throw new Error(resp.error || tr('Proxy unreachable'));
                     }
                     var d = resp && resp.data ? resp.data : resp;
-                    var parts = [tr('Reachable')];
-                    if (d && typeof d.latency_ms === 'number') {
-                        parts.push(d.latency_ms + ' ms');
+                    function fmtMs(v) {
+                        if (typeof v !== 'number' || !isFinite(v)) return '';
+                        if (v < 0.1) return '<0.1 ms';
+                        if (v < 10) return v.toFixed(1) + ' ms';
+                        return Math.round(v) + ' ms';
                     }
-                    var text = parts.join(' · ');
-                    if (d && d.addr) text += ' (' + d.addr + ')';
-                    setProxyStatus(text, 'ok');
+                    var tcpText = d && typeof d.tcp_ms === 'number'
+                        ? fmtMs(d.tcp_ms)
+                        : (d && typeof d.latency_ms === 'number' ? fmtMs(d.latency_ms) : '');
+                    if (d && typeof d.exit_ok === 'boolean') {
+                        if (d.exit_ok) {
+                            var okParts = [tr('Proxy OK')];
+                            var exitText = fmtMs(d.exit_ms);
+                            if (exitText || d.status_code) {
+                                okParts.push(tr('Exit') + (exitText ? ' ' + exitText : '') + (d.status_code ? ' (HTTP ' + d.status_code + ')' : ''));
+                            }
+                            if (tcpText) okParts.push('TCP ' + tcpText);
+                            setProxyStatus(okParts.join(' · '), 'ok');
+                        } else {
+                            var warnPrefix = tr('TCP') + (tcpText ? ' ' + tcpText : '') + ' ' + tr('OK');
+                            var reason = d.exit_error || tr('outbound request failed');
+                            setProxyStatus(warnPrefix + ' · ' + tr('Exit failed: ') + reason, 'warn');
+                        }
+                    } else {
+                        var parts = [tr('Reachable')];
+                        if (tcpText) parts.push(tcpText);
+                        var text = parts.join(' · ');
+                        if (d && d.addr) text += ' (' + d.addr + ')';
+                        setProxyStatus(text, 'ok');
+                    }
                 })
                 .catch(function (err) {
                     setProxyStatus((err && err.message) || String(err), 'err');

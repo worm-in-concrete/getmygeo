@@ -1,0 +1,164 @@
+name: OpenWrt Packages (IPK / APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Package version (without leading v)'
+        required: false
+        default: '0.1.0'
+      goarch:
+        description: 'Go target architecture (arm64, amd64, arm, mipsle, mips)'
+        required: false
+        default: 'arm64'
+      sdk_arch:
+        description: 'openwrt/gh-action-sdk ARCH (e.g. aarch64_generic, x86_64)'
+        required: false
+        default: 'aarch64_generic'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  stage:
+    name: Build binary & LuCI assets
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sdk_arch: ${{ steps.meta.outputs.sdk_arch }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve build metadata
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_GOARCH: ${{ inputs.goarch }}
+          INPUT_SDK_ARCH: ${{ inputs.sdk_arch }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ver="$INPUT_VERSION"
+            goarch="$INPUT_GOARCH"
+            sdk_arch="$INPUT_SDK_ARCH"
+          else
+            ver="${GITHUB_REF_NAME#v}"
+            goarch="arm64"
+            sdk_arch="aarch64_generic"
+          fi
+          case "$ver" in *[!0-9A-Za-z._-]*|"") echo "Invalid version" >&2; exit 1 ;; esac
+          case "$goarch" in arm64|amd64|arm|mipsle|mips) ;; *) echo "Invalid goarch" >&2; exit 1 ;; esac
+          case "$sdk_arch" in *[!0-9A-Za-z_-]*|"") echo "Invalid sdk_arch" >&2; exit 1 ;; esac
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "goarch=${goarch}" >> "$GITHUB_OUTPUT"
+          echo "sdk_arch=${sdk_arch}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cross-compile getmygeo
+        working-directory: getmygeo
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ steps.meta.outputs.goarch }}
+          PKG_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          commit="$(git rev-parse --short HEAD)"
+          bdate="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p ../openwrt/getmygeo/files/usr/bin
+          go build -trimpath \
+            -ldflags "-s -w -X main.buildVersion=${PKG_VER} -X main.buildCommit=${commit} -X main.buildDate=${bdate}" \
+            -o ../openwrt/getmygeo/files/usr/bin/getmygeo ./cmd/getmygeo
+
+      - name: Build LuCI web assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage OpenWrt package files
+        env:
+          PKG_VER: ${{ steps.meta.outputs.version }}
+        run: |
+          # Daemon package files
+          mkdir -p openwrt/getmygeo/files/etc/init.d \
+                   openwrt/getmygeo/files/etc/config \
+                   openwrt/getmygeo/files/etc/default \
+                   openwrt/getmygeo/files/usr/libexec/rpcd
+          cp getmygeo/openwrt/init.d/getmygeo openwrt/getmygeo/files/etc/init.d/getmygeo
+          cp getmygeo/openwrt/config.sample openwrt/getmygeo/files/etc/config/getmygeo
+          cp getmygeo/openwrt/default/getmygeo openwrt/getmygeo/files/etc/default/getmygeo
+          cp getmygeo/openwrt/rpcd/getmygeo openwrt/getmygeo/files/usr/libexec/rpcd/getmygeo
+          chmod 0755 openwrt/getmygeo/files/usr/bin/getmygeo \
+                     openwrt/getmygeo/files/etc/init.d/getmygeo \
+                     openwrt/getmygeo/files/usr/libexec/rpcd/getmygeo
+
+          # LuCI package files (matches web/deploy.ps1 layout)
+          mkdir -p openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo \
+                   openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo \
+                   openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d \
+                   openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d
+          cp web/dist/api.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/api.js
+          cp web/src/luci/modal*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/style/*.css openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/luci/view/*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo/
+          cp web/openwrt/acl.d/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d/
+          cp web/openwrt/menu/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d/
+
+          # Inject version into both Makefiles
+          sed -i "s/^PKG_VERSION?=.*$/PKG_VERSION:=${PKG_VER}/" \
+            openwrt/getmygeo/Makefile openwrt/luci-app-getmygeo/Makefile
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwrt-staged-feed
+          path: openwrt/
+          retention-days: 3
+
+  package:
+    name: Package (${{ matrix.format }} / ${{ matrix.branch }})
+    needs: stage
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - format: ipk
+            branch: openwrt-24.10
+          - format: apk
+            branch: openwrt-25.12
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: openwrt-staged-feed
+          path: .
+
+      - name: Build packages with OpenWrt SDK
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ needs.stage.outputs.sdk_arch }}-${{ matrix.branch }}
+          FEEDNAME: getmygeo
+          PACKAGES: getmygeo luci-app-getmygeo
+          INDEX: '1'
+          V: s
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: getmygeo-${{ needs.stage.outputs.version }}-${{ needs.stage.outputs.sdk_arch }}-${{ matrix.format }}
+          path: |
+            bin/packages/**/getmygeo/*.ipk
+            bin/packages/**/getmygeo/*.apk
+            bin/packages/**/getmygeo/Packages*
+          if-no-files-found: warn

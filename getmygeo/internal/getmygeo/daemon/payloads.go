@@ -142,9 +142,16 @@ type PingProxyPayload struct {
 	Proxy string `json:"proxy" cli:"--proxy" help:"proxy URL (http|https|socks5|socks5h)"`
 }
 
-// PingProxyResponse reports the TCP reachability check outcome.
+// PingProxyResponse reports both TCP reachability to the proxy listener and
+// the end-to-end outbound probe performed through the proxy.
 type PingProxyResponse struct {
-	Addr      string `json:"addr"`
-	Scheme    string `json:"scheme"`
-	LatencyMS int64  `json:"latency_ms"`
+	Addr       string  `json:"addr"`
+	Scheme     string  `json:"scheme"`
+	TCPMS      float64 `json:"tcp_ms"`
+	ExitOK     bool    `json:"exit_ok"`
+	ExitMS     float64 `json:"exit_ms,omitempty"`
+	StatusCode int     `json:"status_code,omitempty"`
+	ProbeURL   string  `json:"probe_url,omitempty"`
+	ExitError  string  `json:"exit_error,omitempty"`
+	LatencyMS  int64   `json:"latency_ms"`
 }
