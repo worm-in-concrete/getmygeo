@@ -773,7 +773,7 @@ func reloadAll(path string, state *appState, o *orch.Orch, bc *broker.ChildClien
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	env, err := buildEnvironment(cfg, brokerClient)
+	env, err := buildEnvironment(cfg, bc)
 	if err != nil {
 		return err
 	}
