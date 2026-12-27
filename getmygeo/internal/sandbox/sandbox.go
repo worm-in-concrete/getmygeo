@@ -201,13 +201,23 @@ func New(r Roots) (*Sandbox, error) {
 			// Input roots are read-only and user-managed; never try to
 			// create them as a side effect of daemon startup.
 			if e.cat != Input {
-				if err := os.MkdirAll(cleaned, 0755); err != nil {
-					sb.Close()
-					logging.L.Error("sandbox: cannot create root",
-						"category", e.cat.String(),
-						"path", cleaned,
-						"err", err)
-					return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+				if _, err := os.Stat(cleaned); err != nil {
+					if !errors.Is(err, os.ErrNotExist) {
+						sb.Close()
+						logging.L.Error("sandbox: cannot access root",
+							"category", e.cat.String(),
+							"path", cleaned,
+							"err", err)
+						return nil, fmt.Errorf("sandbox: access root %s: %w", cleaned, err)
+					}
+					if err := os.MkdirAll(cleaned, 0755); err != nil {
+						sb.Close()
+						logging.L.Error("sandbox: cannot create root",
+							"category", e.cat.String(),
+							"path", cleaned,
+							"err", err)
+						return nil, fmt.Errorf("sandbox: create root %s: %w", cleaned, err)
+					}
 				}
 			}
 

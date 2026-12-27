@@ -5,6 +5,7 @@ package logging
 import (
 	"bytes"
 	"log/syslog"
+	"strings"
 	"sync"
 )
 
@@ -167,16 +168,17 @@ func sanitizeForSyslog(p []byte) string {
 		return string(p)
 	}
 
-	buf := make([]byte, 0, len(p)+16)
+	var buf strings.Builder
+	buf.Grow(len(p))
 	for _, b := range p {
 		switch b {
 		case '\n':
-			buf = append(buf, '\\', 'n')
+			buf.WriteString(`\n`)
 		case '\r':
-			buf = append(buf, '\\', 'r')
+			buf.WriteString(`\r`)
 		default:
-			buf = append(buf, b)
+			buf.WriteByte(b)
 		}
 	}
-	return string(buf)
+	return buf.String()
 }
