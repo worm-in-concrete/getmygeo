@@ -134,6 +134,7 @@ type LogPayload struct {
 type LogResponse struct {
 	Emitted []string `json:"emitted"`
 }
+
 // ─── daemon.ping_proxy ───────────────────────────────────────────────────
 
 // PingProxyPayload requests a quick TCP reachability check for a proxy URL.
