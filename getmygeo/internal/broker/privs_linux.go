@@ -3,11 +3,16 @@
 package broker
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -140,6 +145,16 @@ func CheckPathAccess(path string, uid, gid uint32, groups []uint32, need uint32)
 	return checkNodeAccess(abs, uid, gid, groups, need)
 }
 
+// CheckNodeAccess verifies that uid/gid (and supplementary groups) hold need
+// permission bits on path itself, ignoring ancestor directory modes.
+func CheckNodeAccess(path string, uid, gid uint32, groups []uint32, need uint32) error {
+	abs, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", path, err)
+	}
+	return checkNodeAccess(abs, uid, gid, groups, need)
+}
+
 func checkNodeAccess(path string, uid, gid uint32, groups []uint32, need uint32) error {
 	info, err := os.Stat(path)
 	if err != nil {
@@ -201,4 +216,198 @@ func formatAccessBits(bits uint32) string {
 		parts = append(parts, "execute")
 	}
 	return strings.Join(parts, "/")
+}
+
+// OpenDirForUser opens path as a directory without following a symlink at the
+// final component and checks via fstat that uid/gid/groups hold need bits on
+// the opened directory inode itself (bypassing ancestor traverse modes).
+func OpenDirForUser(path string, uid, gid uint32, groups []uint32, need uint32) (*os.File, error) {
+	cleaned := filepath.Clean(path)
+	if !filepath.IsAbs(cleaned) {
+		return nil, fmt.Errorf("broker: root path %q must be absolute", path)
+	}
+	fd, err := syscall.Open(cleaned, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("broker: open root %s: %w", cleaned, err)
+	}
+	var st syscall.Stat_t
+	if err := syscall.Fstat(fd, &st); err != nil {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("broker: fstat root %s: %w", cleaned, err)
+	}
+	if (st.Mode & syscall.S_IFMT) != syscall.S_IFDIR {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("broker: root %s is not a directory", cleaned)
+	}
+	mode := uint32(st.Mode) & 0o777
+	if missing := missingPermBits(mode, st.Uid, st.Gid, uid, gid, groups, need); missing != 0 {
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("broker: root %s mode %04o (owner %d:%d), missing %s for uid=%d gid=%d",
+			cleaned, mode, st.Uid, st.Gid, formatAccessBits(missing), uid, gid)
+	}
+	return os.NewFile(uintptr(fd), cleaned), nil
+}
+
+// OpenRootFromFD wraps an open directory descriptor into an *os.Root through
+// /proc/self/fd without traversing ancestor directories. The caller retains
+// ownership of f and may close it after OpenRootFromFD returns.
+func OpenRootFromFD(f *os.File) (*os.Root, error) {
+	if f == nil {
+		return nil, errors.New("broker: nil directory descriptor")
+	}
+	defer runtime.KeepAlive(f)
+	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", f.Fd()))
+	if err != nil {
+		return nil, fmt.Errorf("broker: open root from fd: %w", err)
+	}
+	return root, nil
+}
+
+// SendJSONWithFD sends a newline-delimited JSON frame alongside an SCM_RIGHTS
+// file descriptor over a Unix stream socket.
+func SendJSONWithFD(conn *os.File, v any, fd int) error {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if len(data)+1 > MaxFrameSize {
+		return ErrFrameTooLarge
+	}
+	data = append(data, '\n')
+	oob := syscall.UnixRights(fd)
+
+	rc, err := conn.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var sendErr error
+	ctrlErr := rc.Write(func(sockFD uintptr) bool {
+		for len(data) > 0 {
+			n, serr := syscall.SendmsgN(int(sockFD), data, oob, nil, 0)
+			if serr == syscall.EINTR {
+				continue
+			}
+			if serr == syscall.EAGAIN {
+				return false
+			}
+			if serr != nil {
+				sendErr = serr
+				return true
+			}
+			if n == 0 {
+				sendErr = io.ErrShortWrite
+				return true
+			}
+			oob = nil
+			data = data[n:]
+		}
+		return true
+	})
+	if ctrlErr != nil {
+		return ctrlErr
+	}
+	return sendErr
+}
+
+// RecvJSONWithFD reads a single newline-delimited JSON frame and optional
+// SCM_RIGHTS file descriptor from a Unix stream socket. Any unexpected extra
+// descriptors are closed immediately to prevent leaks.
+func RecvJSONWithFD(conn *os.File, dst any) (*os.File, error) {
+	rc, err := conn.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		buf   []byte
+		chunk = make([]byte, 4096)
+		oob   = make([]byte, syscall.CmsgSpace(4*4))
+		gotFD = -1
+	)
+	closeGot := func() {
+		if gotFD >= 0 {
+			_ = syscall.Close(gotFD)
+			gotFD = -1
+		}
+	}
+
+	for {
+		var (
+			n         int
+			oobn      int
+			recvflags int
+			rerr      error
+		)
+		ctrlErr := rc.Read(func(sockFD uintptr) bool {
+			for {
+				n, oobn, recvflags, _, rerr = syscall.Recvmsg(int(sockFD), chunk, oob, syscall.MSG_CMSG_CLOEXEC)
+				if rerr == syscall.EINTR {
+					continue
+				}
+				if rerr == syscall.EAGAIN {
+					return false
+				}
+				return true
+			}
+		})
+		if ctrlErr != nil {
+			closeGot()
+			return nil, ctrlErr
+		}
+		if rerr != nil {
+			closeGot()
+			return nil, rerr
+		}
+
+		if oobn > 0 {
+			msgs, parseErr := syscall.ParseSocketControlMessage(oob[:oobn])
+			if parseErr != nil {
+				closeGot()
+				return nil, fmt.Errorf("broker: parse control message: %w", parseErr)
+			}
+			for i := range msgs {
+				fds, uerr := syscall.ParseUnixRights(&msgs[i])
+				if uerr != nil {
+					continue
+				}
+				for _, fd := range fds {
+					if gotFD < 0 {
+						syscall.CloseOnExec(fd)
+						gotFD = fd
+					} else {
+						_ = syscall.Close(fd)
+					}
+				}
+			}
+		}
+
+		if recvflags&syscall.MSG_CTRUNC != 0 {
+			closeGot()
+			return nil, errors.New("broker: control message truncated")
+		}
+		if n == 0 {
+			closeGot()
+			return nil, io.EOF
+		}
+		if len(buf)+n > MaxFrameSize {
+			closeGot()
+			return nil, ErrFrameTooLarge
+		}
+		buf = append(buf, chunk[:n]...)
+
+		if idx := bytes.IndexByte(buf, '\n'); idx >= 0 {
+			if idx+1 < len(buf) {
+				closeGot()
+				return nil, errors.New("broker: unexpected trailing bytes after ipc frame")
+			}
+			if err := json.Unmarshal(buf[:idx], dst); err != nil {
+				closeGot()
+				return nil, err
+			}
+			if gotFD < 0 {
+				return nil, nil
+			}
+			return os.NewFile(uintptr(gotFD), "broker-root"), nil
+		}
+	}
 }

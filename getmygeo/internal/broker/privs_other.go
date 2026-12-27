@@ -48,3 +48,28 @@ const (
 func CheckPathAccess(string, uint32, uint32, []uint32, uint32) error {
 	return nil
 }
+
+// CheckNodeAccess is a no-op on non-Linux hosts.
+func CheckNodeAccess(string, uint32, uint32, []uint32, uint32) error {
+	return nil
+}
+
+// OpenDirForUser is unavailable on non-Linux hosts.
+func OpenDirForUser(string, uint32, uint32, []uint32, uint32) (*os.File, error) {
+	return nil, ErrUnsupported
+}
+
+// OpenRootFromFD is unavailable on non-Linux hosts.
+func OpenRootFromFD(*os.File) (*os.Root, error) {
+	return nil, ErrUnsupported
+}
+
+// SendJSONWithFD is unavailable on non-Linux hosts.
+func SendJSONWithFD(*os.File, any, int) error {
+	return ErrUnsupported
+}
+
+// RecvJSONWithFD is unavailable on non-Linux hosts.
+func RecvJSONWithFD(*os.File, any) (*os.File, error) {
+	return nil, ErrUnsupported
+}

@@ -23,6 +23,7 @@ const (
 	OpHookTrigger  = "hook.trigger"
 	OpReload       = "reload"
 	OpConfigMutate = "config.mutate"
+	OpOpenRoot     = "sandbox.open_root"
 )
 
 // Request is sent by the unprivileged child daemon to the root broker.
@@ -35,6 +36,8 @@ type Request struct {
 	Group    string              `json:"group,omitempty"`
 	Changed  bool                `json:"changed,omitempty"`
 	Mutation *uci.ConfigMutation `json:"mutation,omitempty"`
+	Category string              `json:"category,omitempty"`
+	Path     string              `json:"path,omitempty"`
 }
 
 // Response is returned by the root broker for each Request.
@@ -103,6 +106,24 @@ func validateNameField(field, s string) error {
 	}
 	if strings.ContainsRune(s, '\x00') {
 		return fmt.Errorf("broker: %s contains NUL byte", field)
+	}
+	return nil
+}
+
+func validatePathField(field, s string) error {
+	if s == "" {
+		return fmt.Errorf("broker: %s is empty", field)
+	}
+	if len(s) > 4096 {
+		return fmt.Errorf("broker: %s exceeds maximum length", field)
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return fmt.Errorf("broker: %s contains control character", field)
+		}
+	}
+	if !strings.HasPrefix(s, "/") {
+		return fmt.Errorf("broker: %s must be absolute", field)
 	}
 	return nil
 }
