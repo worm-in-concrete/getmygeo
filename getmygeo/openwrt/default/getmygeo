@@ -1,0 +1,27 @@
+# Optional environment overrides for /etc/init.d/getmygeo.
+# Uncomment and edit as needed, then run: /etc/init.d/getmygeo restart
+
+# Go soft memory limit (recommended on low-RAM routers, e.g. 64MiB)
+# GOMEMLIMIT="64MiB"
+
+# Unprivileged daemon account (must match daemon_user in /etc/config/getmygeo)
+# GETMYGEO_USER="getmygeo"
+
+# Set to 1 to disable privilege separation (not recommended)
+# GETMYGEO_NO_DROP_PRIVS="0"
+
+# Override rpcd UNIX socket path
+# GETMYGEO_RPCD_SOCK="/var/run/getmygeo-rpcd.sock"
+
+# Override directories chowned to GETMYGEO_USER on start (comma- or space-separated)
+# GETMYGEO_TMP_DIRS="/etc/getmygeo/tmp"
+# GETMYGEO_STATE_DIRS="/var/lib/getmygeo"
+
+# Logging: "stderr" (procd -> logread), "-" (syslog), or absolute file path
+# GETMYGEO_LOGFILE="stderr"
+# Rotate existing log into .old on restart (1/0, default 1)
+# GETMYGEO_LOG_CLEAR="1"
+# Active .log rotation threshold in KiB (default 1024)
+# GETMYGEO_LOG_MAX_KB="1024"
+# Retained .old size cap in KiB (default 2048; 0 disables .old)
+# GETMYGEO_LOG_OLD_MAX_KB="2048"

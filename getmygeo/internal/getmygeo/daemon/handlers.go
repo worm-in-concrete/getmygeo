@@ -3,13 +3,17 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/protocol/wireframe"
@@ -251,12 +255,25 @@ func emitPanic(ctx context.Context, msg string) {
 //  daemon.ping_proxy
 // ─────────────────────────────────────────────────────────────────────────
 
-const pingProxyTimeout = 5 * time.Second
+const (
+	pingProxyTimeout     = 5 * time.Second
+	pingProxyExitTimeout = 8 * time.Second
+	pingProxyMaxBody     = 4096
+)
 
-// pingProxy validates a proxy URL and performs a bounded TCP dial to its
-// endpoint. It deliberately avoids sending an HTTP request through the proxy
-// so the check works offline, does not leak traffic to external hosts, and
-// strictly restricts schemes to the ones supported by the pipeline transport.
+// proxyProbeURL is the fixed connectivity-check endpoint used to confirm
+// outbound traffic actually passes through the configured proxy. Overridden
+// only in unit tests so CI runs offline.
+var proxyProbeURL = "https://cp.cloudflare.com/generate_204"
+
+func roundMS(d time.Duration) float64 {
+	ms := float64(d.Microseconds()) / 1000.0
+	return math.Round(ms*10) / 10
+}
+
+// pingProxy validates a proxy URL, measures TCP reachability to the proxy
+// listener, and then performs a bounded HTTPS probe through the pipeline
+// proxy transport so the caller knows whether outbound egress actually works.
 func (h *Handlers) pingProxy(
 	ctx context.Context,
 	caller wireframe.Caller,
@@ -266,28 +283,74 @@ func (h *Handlers) pingProxy(
 	if err != nil {
 		return wireframe.NewError(err)
 	}
+	rawProxy := strings.TrimSpace(p.Proxy)
 
 	dctx, cancel := context.WithTimeout(ctx, pingProxyTimeout)
 	defer cancel()
 
-	start := time.Now()
+	tcpStart := time.Now()
 	var d net.Dialer
 	conn, err := d.DialContext(dctx, "tcp", addr)
 	if err != nil {
-		logging.L.DebugContext(ctx, "daemon: ping_proxy failed",
+		logging.L.DebugContext(ctx, "daemon: ping_proxy tcp failed",
 			"addr", addr, "scheme", scheme, "caller", caller.String(), "err", err)
 		return wireframe.NewErrorf("proxy unreachable (%s): %v", addr, err)
 	}
 	_ = conn.Close()
-	latency := time.Since(start).Milliseconds()
+	tcpDur := time.Since(tcpStart)
 
-	logging.L.DebugContext(ctx, "daemon: ping_proxy ok",
-		"addr", addr, "scheme", scheme, "latency_ms", latency, "caller", caller.String())
-	return wireframe.NewData(PingProxyResponse{
+	out := PingProxyResponse{
 		Addr:      addr,
 		Scheme:    scheme,
-		LatencyMS: latency,
-	})
+		TCPMS:     roundMS(tcpDur),
+		ProbeURL:  proxyProbeURL,
+		LatencyMS: tcpDur.Milliseconds(),
+	}
+
+	client, cerr := pipeline.NewProxyHTTPClient(rawProxy, pingProxyExitTimeout)
+	if cerr != nil {
+		out.ExitError = cerr.Error()
+		return wireframe.NewData(out)
+	}
+
+	ectx, ecancel := context.WithTimeout(ctx, pingProxyExitTimeout)
+	defer ecancel()
+
+	req, rerr := http.NewRequestWithContext(ectx, http.MethodGet, proxyProbeURL, nil)
+	if rerr != nil {
+		out.ExitError = rerr.Error()
+		return wireframe.NewData(out)
+	}
+	req.Header.Set("User-Agent", "getmygeo-proxy-check")
+	req.Close = true
+
+	exitStart := time.Now()
+	resp, herr := client.Do(req)
+	exitDur := time.Since(exitStart)
+	out.ExitMS = roundMS(exitDur)
+	if herr != nil {
+		out.ExitError = herr.Error()
+		logging.L.DebugContext(ctx, "daemon: ping_proxy exit failed",
+			"addr", addr, "scheme", scheme, "tcp_ms", out.TCPMS,
+			"exit_ms", out.ExitMS, "caller", caller.String(), "err", herr)
+		return wireframe.NewData(out)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, pingProxyMaxBody))
+
+	out.StatusCode = resp.StatusCode
+	if resp.StatusCode >= 200 && resp.StatusCode < 400 {
+		out.ExitOK = true
+		out.LatencyMS = exitDur.Milliseconds()
+	} else {
+		out.ExitError = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	}
+
+	logging.L.DebugContext(ctx, "daemon: ping_proxy done",
+		"addr", addr, "scheme", scheme, "tcp_ms", out.TCPMS,
+		"exit_ok", out.ExitOK, "exit_ms", out.ExitMS,
+		"status", out.StatusCode, "caller", caller.String())
+	return wireframe.NewData(out)
 }
 
 func parseProxyTarget(raw string) (scheme, addr string, err error) {

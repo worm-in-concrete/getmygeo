@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"getmygeo/internal/protocol/wireframe"
@@ -57,11 +60,18 @@ func TestPingProxy_ReachableAndUnreachable(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		conn, cerr := ln.Accept()
-		if cerr == nil {
+		for i := 0; i < 2; i++ {
+			conn, cerr := ln.Accept()
+			if cerr != nil {
+				return
+			}
 			_ = conn.Close()
 		}
 	}()
+
+	oldProbe := proxyProbeURL
+	proxyProbeURL = "http://127.0.0.1:1/generate_204"
+	defer func() { proxyProbeURL = oldProbe }()
 
 	h := &Handlers{}
 	resp := h.pingProxy(context.Background(), wireframe.Caller{}, PingProxyPayload{
@@ -69,16 +79,20 @@ func TestPingProxy_ReachableAndUnreachable(t *testing.T) {
 	})
 	if !resp.OK {
 		_ = ln.Close()
-		t.Fatalf("expected OK, got error: %s", resp.Error)
+		t.Fatalf("expected OK response with exit_ok=false, got error: %s", resp.Error)
 	}
 	var got PingProxyResponse
 	if err := resp.DecodeData(&got); err != nil {
 		_ = ln.Close()
 		t.Fatalf("decode: %v", err)
 	}
-	if got.Addr != addr || got.Scheme != "socks5h" || got.LatencyMS < 0 {
+	if got.Addr != addr || got.Scheme != "socks5h" || got.TCPMS < 0 {
 		_ = ln.Close()
 		t.Fatalf("unexpected response: %+v", got)
+	}
+	if got.ExitOK || got.ExitError == "" {
+		_ = ln.Close()
+		t.Fatalf("expected exit probe failure on closing listener, got %+v", got)
 	}
 
 	_ = ln.Close()
@@ -89,5 +103,51 @@ func TestPingProxy_ReachableAndUnreachable(t *testing.T) {
 	})
 	if resp.OK {
 		t.Fatalf("expected unreachable error after closing listener")
+	}
+}
+
+func TestPingProxy_ExitProbeViaHTTPProxy(t *testing.T) {
+	var sawProbe int
+	status := http.StatusNoContent
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.RequestURI, "/generate_204") {
+			sawProbe++
+		}
+		w.WriteHeader(status)
+	}))
+	defer proxySrv.Close()
+
+	oldProbe := proxyProbeURL
+	proxyProbeURL = "http://probe.example/generate_204"
+	defer func() { proxyProbeURL = oldProbe }()
+
+	h := &Handlers{}
+	resp := h.pingProxy(context.Background(), wireframe.Caller{}, PingProxyPayload{
+		Proxy: proxySrv.URL,
+	})
+	if !resp.OK {
+		t.Fatalf("expected OK, got error: %s", resp.Error)
+	}
+	var got PingProxyResponse
+	if err := resp.DecodeData(&got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !got.ExitOK || got.StatusCode != http.StatusNoContent || sawProbe != 1 {
+		t.Fatalf("unexpected probe result: %+v (sawProbe=%d)", got, sawProbe)
+	}
+
+	status = http.StatusBadGateway
+	resp = h.pingProxy(context.Background(), wireframe.Caller{}, PingProxyPayload{
+		Proxy: proxySrv.URL,
+	})
+	if !resp.OK {
+		t.Fatalf("expected OK wrapper on HTTP 502, got error: %s", resp.Error)
+	}
+	got = PingProxyResponse{}
+	if err := resp.DecodeData(&got); err != nil {
+		t.Fatalf("decode 502: %v", err)
+	}
+	if got.ExitOK || got.StatusCode != http.StatusBadGateway || got.ExitError != "HTTP 502" {
+		t.Fatalf("unexpected 502 result: %+v", got)
 	}
 }

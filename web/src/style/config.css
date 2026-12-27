@@ -163,6 +163,10 @@
     color: var(--gmg-color-ok-fg);
 }
 
+.gmg-proxy-status--warn {
+    color: var(--gmg-color-warn-fg);
+}
+
 .gmg-proxy-status--err {
     color: var(--gmg-color-err-fg);
 }

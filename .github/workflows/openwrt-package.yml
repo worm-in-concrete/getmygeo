@@ -1,0 +1,252 @@
+name: OpenWrt Packages (IPK / APK)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target router platform (OpenWrt SDK arch)'
+        type: choice
+        required: true
+        default: 'aarch64_generic'
+        options:
+          - aarch64_generic
+          - aarch64_cortex-a53
+          - x86_64
+          - arm_cortex-a9
+          - arm_cortex-a7_neon-vfpv4
+          - arm_cortex-a15_neon-vfpv4
+          - mipsel_24kc
+          - mips_24kc
+          - all
+      branch:
+        description: 'OpenWrt branch / package format'
+        type: choice
+        required: true
+        default: 'both'
+        options:
+          - both
+          - openwrt-24.10
+          - openwrt-25.12
+      version:
+        description: 'Package version (without leading v)'
+        type: string
+        required: false
+        default: '0.1.0'
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      targets: ${{ steps.meta.outputs.targets }}
+      branches: ${{ steps.meta.outputs.branches }}
+    steps:
+      - name: Resolve version, target architectures, and OpenWrt branches
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_BRANCH: ${{ inputs.branch }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            ver="${INPUT_VERSION:-0.1.0}"
+            selected_target="$INPUT_TARGET"
+            selected_branch="$INPUT_BRANCH"
+          else
+            ver="${REF_NAME#v}"
+            selected_target="all"
+            selected_branch="both"
+          fi
+
+          case "$ver" in
+            *[!0-9A-Za-z._-]*|"")
+              echo "Invalid version: $ver" >&2
+              exit 1
+              ;;
+          esac
+
+          case "$selected_target" in
+            aarch64_generic)
+              targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""}]'
+              ;;
+            aarch64_cortex-a53)
+              targets='[{"sdk_arch":"aarch64_cortex-a53","goarch":"arm64","goarm":"","gomips":""}]'
+              ;;
+            x86_64)
+              targets='[{"sdk_arch":"x86_64","goarch":"amd64","goarm":"","gomips":""}]'
+              ;;
+            arm_cortex-a9)
+              targets='[{"sdk_arch":"arm_cortex-a9","goarch":"arm","goarm":"7","gomips":""}]'
+              ;;
+            arm_cortex-a7_neon-vfpv4)
+              targets='[{"sdk_arch":"arm_cortex-a7_neon-vfpv4","goarch":"arm","goarm":"7","gomips":""}]'
+              ;;
+            arm_cortex-a15_neon-vfpv4)
+              targets='[{"sdk_arch":"arm_cortex-a15_neon-vfpv4","goarch":"arm","goarm":"7","gomips":""}]'
+              ;;
+            mipsel_24kc)
+              targets='[{"sdk_arch":"mipsel_24kc","goarch":"mipsle","goarm":"","gomips":"softfloat"}]'
+              ;;
+            mips_24kc)
+              targets='[{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
+              ;;
+            all)
+              targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"aarch64_cortex-a53","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"x86_64","goarch":"amd64","goarm":"","gomips":""},{"sdk_arch":"arm_cortex-a9","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"mipsel_24kc","goarch":"mipsle","goarm":"","gomips":"softfloat"},{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
+              ;;
+            *)
+              echo "Invalid target: $selected_target" >&2
+              exit 1
+              ;;
+          esac
+
+          case "$selected_branch" in
+            openwrt-24.10)
+              branches='[{"format":"ipk","branch":"openwrt-24.10"}]'
+              ;;
+            openwrt-25.12)
+              branches='[{"format":"apk","branch":"openwrt-25.12"}]'
+              ;;
+            both)
+              branches='[{"format":"ipk","branch":"openwrt-24.10"},{"format":"apk","branch":"openwrt-25.12"}]'
+              ;;
+            *)
+              echo "Invalid branch: $selected_branch" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+          echo "branches=${branches}" >> "$GITHUB_OUTPUT"
+
+  stage:
+    name: Build binary & LuCI assets (${{ matrix.target.sdk_arch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Cross-compile getmygeo
+        working-directory: getmygeo
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: ${{ matrix.target.goarch }}
+          TARGET_GOARM: ${{ matrix.target.goarm }}
+          TARGET_GOMIPS: ${{ matrix.target.gomips }}
+          PKG_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ -n "$TARGET_GOARM" ]; then export GOARM="$TARGET_GOARM"; fi
+          if [ -n "$TARGET_GOMIPS" ]; then export GOMIPS="$TARGET_GOMIPS"; fi
+          commit="$(git rev-parse --short HEAD)"
+          bdate="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p ../openwrt/getmygeo/files/usr/bin
+          go build -trimpath \
+            -ldflags "-s -w -X main.buildVersion=${PKG_VER} -X main.buildCommit=${commit} -X main.buildDate=${bdate}" \
+            -o ../openwrt/getmygeo/files/usr/bin/getmygeo ./cmd/getmygeo
+
+      - name: Build LuCI web assets
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Stage OpenWrt package files
+        env:
+          PKG_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          # Daemon package files
+          # Note: GitHub Actions artifacts do not preserve Unix executable bits,
+          # so openwrt/getmygeo/Makefile installs binaries with $(INSTALL_BIN)
+          # (0755) and configs with $(INSTALL_CONF).
+          mkdir -p openwrt/getmygeo/files/etc/init.d \
+                   openwrt/getmygeo/files/etc/config \
+                   openwrt/getmygeo/files/etc/default \
+                   openwrt/getmygeo/files/usr/libexec/rpcd
+          cp getmygeo/openwrt/init.d/getmygeo openwrt/getmygeo/files/etc/init.d/getmygeo
+          cp getmygeo/openwrt/config.sample openwrt/getmygeo/files/etc/config/getmygeo
+          cp getmygeo/openwrt/default/getmygeo openwrt/getmygeo/files/etc/default/getmygeo
+          cp getmygeo/openwrt/rpcd/getmygeo openwrt/getmygeo/files/usr/libexec/rpcd/getmygeo
+
+          # LuCI package files (matches web/deploy.ps1 layout)
+          mkdir -p openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo \
+                   openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo \
+                   openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d \
+                   openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d
+          cp web/dist/api.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/api.js
+          cp web/src/luci/modal*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/style/*.css openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/luci/view/*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo/
+          cp web/openwrt/acl.d/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d/
+          cp web/openwrt/menu/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d/
+
+          # Inject version into both Makefiles
+          sed -i "s/^PKG_VERSION?=.*$/PKG_VERSION:=${PKG_VER}/" \
+            openwrt/getmygeo/Makefile openwrt/luci-app-getmygeo/Makefile
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: openwrt-staged-feed-${{ matrix.target.sdk_arch }}
+          path: openwrt/
+          retention-days: 3
+
+  package:
+    name: Package (${{ matrix.target.sdk_arch }} / ${{ matrix.branch.format }} / ${{ matrix.branch.branch }})
+    needs: [prepare, stage]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
+        branch: ${{ fromJSON(needs.prepare.outputs.branches) }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: openwrt-staged-feed-${{ matrix.target.sdk_arch }}
+          path: .
+
+      - name: Build packages with OpenWrt SDK
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.target.sdk_arch }}-${{ matrix.branch.branch }}
+          FEEDNAME: getmygeo
+          PACKAGES: getmygeo luci-app-getmygeo
+          INDEX: '1'
+          NO_SHFMT_CHECK: '1'
+          NO_REFRESH_CHECK: '1'
+          V: s
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: getmygeo-${{ needs.prepare.outputs.version }}-${{ matrix.target.sdk_arch }}-${{ matrix.branch.format }}
+          path: |
+            bin/packages/**/getmygeo/*.ipk
+            bin/packages/**/getmygeo/*.apk
+            bin/packages/**/getmygeo/Packages*
+          if-no-files-found: warn
