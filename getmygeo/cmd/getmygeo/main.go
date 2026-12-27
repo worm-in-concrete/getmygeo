@@ -1118,6 +1118,16 @@ func runCheck() {
 
 	fmt.Println()
 	fmt.Println("lists:")
+	type listRow struct {
+		state  string
+		name   string
+		typ    string
+		out    string
+		when   string
+		target string
+	}
+	rows := make([]listRow, len(cfg.Lists))
+	nameW, typeW, outW, whenW := 0, 0, 0, 0
 	for i := range cfg.Lists {
 		l := &cfg.Lists[i]
 		state := "on "
@@ -1131,8 +1141,30 @@ func runCheck() {
 		if l.At != "" {
 			when = "at " + l.At + " " + l.Timezone
 		}
-		fmt.Printf("  [%s] %-16s type=%-6s out=%-5s every=%-20s -> %s\n",
-			state, l.Name, l.Type, l.OutType, when, l.TargetPath(cfg))
+		rows[i] = listRow{
+			state:  state,
+			name:   l.Name,
+			typ:    l.Type,
+			out:    l.OutType,
+			when:   when,
+			target: l.TargetPath(cfg),
+		}
+		if len(l.Name) > nameW {
+			nameW = len(l.Name)
+		}
+		if len(l.Type) > typeW {
+			typeW = len(l.Type)
+		}
+		if len(l.OutType) > outW {
+			outW = len(l.OutType)
+		}
+		if len(when) > whenW {
+			whenW = len(when)
+		}
+	}
+	for _, r := range rows {
+		fmt.Printf("  [%s] %-*s type=%-*s out=%-*s every=%-*s -> %s\n",
+			r.state, nameW, r.name, typeW, r.typ, outW, r.out, whenW, r.when, r.target)
 	}
 
 	if checkFailed || hookFailed {

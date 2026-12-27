@@ -221,6 +221,9 @@ return view.extend({
             versionError: versionRes.ok ? null : versionRes.err,
 
             onReset: function () {
+                if (typeof uci.reset === 'function') {
+                    uci.reset();
+                }
                 window.location.reload();
             },
 
@@ -234,9 +237,25 @@ return view.extend({
                     return Promise.reject(err);
                 }
 
+                var refreshChangesBadge = function () {
+                    if (ui && ui.changes && typeof ui.changes.init === 'function') {
+                        return Promise.resolve(ui.changes.init()).catch(function () {});
+                    }
+                    return Promise.resolve();
+                };
+
                 var savePromise = uci.save().then(function () {
-                    if (!apply) return null;
+                    if (!apply) {
+                        return refreshChangesBadge();
+                    }
                     return uci.apply().then(function () {
+                        if (typeof uci.unload === 'function') {
+                            uci.unload('getmygeo');
+                        }
+                        return uci.load('getmygeo').catch(function () {});
+                    }).then(function () {
+                        return refreshChangesBadge();
+                    }).then(function () {
                         return api.call('daemon.reload', {}).then(function (r) {
                             if (r && r.ok === false) {
                                 throw new Error(r.error || 'daemon.reload failed');
