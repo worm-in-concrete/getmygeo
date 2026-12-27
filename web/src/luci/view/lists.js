@@ -27,6 +27,10 @@ function readGroups() {
 }
 
 return view.extend({
+    handleSaveApply: null,
+    handleSave: null,
+    handleReset: null,
+
     _app: null,
 
     load: function () {
