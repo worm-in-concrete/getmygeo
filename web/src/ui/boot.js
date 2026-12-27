@@ -98,8 +98,60 @@ export function createApp({ root, api, actions }) {
         });
     }
 
+    let started = false;
+    let hasMounted = false;
+    let observer = null;
+
+    function isDetached() {
+        if (root.isConnected) {
+            hasMounted = true;
+            return false;
+        }
+        return hasMounted;
+    }
+
+    function stopApp() {
+        if (!started) return;
+        started = false;
+        poller.stop();
+        adapter.stop();
+        if (observer) {
+            try { observer.disconnect(); } catch (e) { /* ignore */ }
+            observer = null;
+        }
+        if (typeof window !== 'undefined') {
+            window.removeEventListener('pagehide', stopApp);
+            window.removeEventListener('beforeunload', stopApp);
+        }
+        if (typeof document !== 'undefined') {
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+        log.debug('boot: stopped');
+    }
+
+    function onVisibilityChange() {
+        if (!started) return;
+        if (isDetached()) {
+            stopApp();
+            return;
+        }
+        if (typeof document !== 'undefined' && document.hidden) {
+            poller.stop();
+        } else {
+            poller.start();
+        }
+    }
+
     const poller = createPoller({
         wait: function (sid, t) {
+            if (!started || isDetached()) {
+                stopApp();
+                return Promise.resolve({ entries: [] });
+            }
+            if (typeof document !== 'undefined' && document.hidden) {
+                poller.stop();
+                return Promise.resolve({ entries: [] });
+            }
             return api.wait(t);
         },
         onBatch: function (events) {
@@ -284,12 +336,26 @@ export function createApp({ root, api, actions }) {
 
     // ─── Запуск ─────────────────────────────────────────────────
 
-    let started = false;
-
     return {
         start: function () {
             if (started) return;
             started = true;
+            hasMounted = !!root.isConnected;
+
+            if (typeof window !== 'undefined') {
+                window.addEventListener('pagehide', stopApp);
+                window.addEventListener('beforeunload', stopApp);
+            }
+            if (typeof document !== 'undefined') {
+                document.addEventListener('visibilitychange', onVisibilityChange);
+            }
+            if (typeof MutationObserver === 'function' &&
+                typeof document !== 'undefined' && document.body) {
+                observer = new MutationObserver(function () {
+                    if (isDetached()) stopApp();
+                });
+                observer.observe(document.body, { childList: true, subtree: true });
+            }
 
             api.call('meta.manifest', {}).then(function (resp) {
                 if (resp && resp.ok === true && resp.data) {
@@ -300,17 +366,13 @@ export function createApp({ root, api, actions }) {
             });
 
             adapter.start();
-            poller.start();
+            if (!(typeof document !== 'undefined' && document.hidden)) {
+                poller.start();
+            }
             log.debug('boot: started');
         },
 
-        stop: function () {
-            if (!started) return;
-            started = false;
-            poller.stop();
-            adapter.stop();
-            log.debug('boot: stopped');
-        },
+        stop: stopApp,
 
         tasks: tasks,
         adapter: adapter,

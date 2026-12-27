@@ -5,11 +5,15 @@ STOP=10
 USE_PROCD=1
 
 PROG=/usr/bin/getmygeo
+DEFAULT_TMP_DIR=/tmp/getmygeo
+DEFAULT_STATE_DIR=/var/lib/getmygeo
 
 start_service() {
 	local memlimit=""
 	local no_drop_privs=""
 	local rpcd_sock=""
+	local tmp_dirs=""
+	local state_dirs=""
 	local logfile=""
 	local log_clear=""
 	local log_max_kb=""
@@ -36,15 +40,16 @@ start_service() {
 			run_user="$(uci -q get getmygeo.@global[0].daemon_user 2>/dev/null || true)"
 		fi
 		[ -z "$run_user" ] && run_user="getmygeo"
-		local run_dirs=""
-		local tmp_dirs=""
-		local state_dirs=""
-		if command -v uci >/dev/null 2>&1; then
+		[ -z "$tmp_dirs" ] && tmp_dirs="${GETMYGEO_TMP_DIRS:-}"
+		[ -z "$state_dirs" ] && state_dirs="${GETMYGEO_STATE_DIRS:-}"
+		if [ -z "$tmp_dirs" ] && command -v uci >/dev/null 2>&1; then
 			tmp_dirs="$(uci -q get getmygeo.@sandbox[0].path_tmp_dir 2>/dev/null || true)"
+		fi
+		if [ -z "$state_dirs" ] && command -v uci >/dev/null 2>&1; then
 			state_dirs="$(uci -q get getmygeo.@sandbox[0].path_state_dir 2>/dev/null || true)"
 		fi
-		[ -z "$tmp_dirs" ] && tmp_dirs="/tmp/getmygeo"
-		[ -z "$state_dirs" ] && state_dirs="/var/lib/getmygeo"
+		[ -z "$tmp_dirs" ] && tmp_dirs="$DEFAULT_TMP_DIR"
+		[ -z "$state_dirs" ] && state_dirs="$DEFAULT_STATE_DIR"
 		local run_group=""
 		if id -u "$run_user" >/dev/null 2>&1; then
 			run_group="$(id -gn "$run_user" 2>/dev/null || echo "$run_user")"
@@ -55,7 +60,6 @@ start_service() {
 			case "$d" in
 				""|"/"|*..*|*[!a-zA-Z0-9_./-]*) continue ;;
 				/*)
-					run_dirs="$run_dirs $d"
 					mkdir -p "$d"
 					if [ -n "$run_group" ]; then
 						chown "$run_user:$run_group" "$d"
@@ -64,12 +68,6 @@ start_service() {
 			esac
 		done
 		IFS="$old_ifs"
-		if [ -z "$run_dirs" ]; then
-			mkdir -p /tmp/getmygeo /var/lib/getmygeo
-			if [ -n "$run_group" ]; then
-				chown "$run_user:$run_group" /tmp/getmygeo /var/lib/getmygeo
-			fi
-		fi
 	fi
 
 	procd_open_instance getmygeo
