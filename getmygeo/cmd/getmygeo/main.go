@@ -50,7 +50,6 @@ import (
 	"getmygeo/internal/store"
 	"getmygeo/internal/transports/rpcd"
 	"getmygeo/internal/transports/socket"
-	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/uci"
 	"getmygeo/internal/version"
 )
