@@ -288,6 +288,8 @@ func (a *App) ReadTmpFile(path string) ([]byte, error) {
 	return a.ReadSandboxFile(sandbox.Tmp, path)
 }
 
+const maxPreviewLineBytes = 64 * 1024
+
 var errPreviewLimit = errors.New("preview limit reached")
 
 type previewLineWriter struct {
@@ -297,52 +299,38 @@ type previewLineWriter struct {
 }
 
 func (w *previewLineWriter) Write(p []byte) (int, error) {
-	origLen := len(p)
 	if len(w.lines) >= w.limit {
 		return 0, errPreviewLimit
 	}
-	buf := p
-	if len(w.rem) > 0 {
-		buf = make([]byte, len(w.rem)+len(p))
-		copy(buf, w.rem)
-		copy(buf[len(w.rem):], p)
-		w.rem = nil
-	}
-	for {
-		i := -1
-		for j, b := range buf {
-			if b == '\n' {
-				i = j
-				break
-			}
-		}
-		if i < 0 {
-			break
-		}
-		line := strings.TrimSpace(strings.TrimSuffix(string(buf[:i]), "\r"))
-		if line != "" {
-			w.lines = append(w.lines, line)
+	for _, b := range p {
+		if b == '\n' {
+			w.emitLine()
 			if len(w.lines) >= w.limit {
-				return origLen, errPreviewLimit
+				return len(p), errPreviewLimit
 			}
+			continue
 		}
-		buf = buf[i+1:]
+		if b != '\r' && len(w.rem) < maxPreviewLineBytes {
+			w.rem = append(w.rem, b)
+		}
 	}
-	if len(buf) > 0 {
-		w.rem = append(w.rem[:0], buf...)
-	}
-	return origLen, nil
+	return len(p), nil
 }
 
-func (w *previewLineWriter) Flush() {
+func (w *previewLineWriter) emitLine() {
 	if len(w.rem) == 0 || len(w.lines) >= w.limit {
+		w.rem = w.rem[:0]
 		return
 	}
-	line := strings.TrimSpace(strings.TrimSuffix(string(w.rem), "\r"))
+	line := strings.TrimSpace(string(w.rem))
+	w.rem = w.rem[:0]
 	if line != "" {
 		w.lines = append(w.lines, line)
 	}
-	w.rem = nil
+}
+
+func (w *previewLineWriter) Flush() {
+	w.emitLine()
 }
 
 func loadOrBuildDatIndex(env *orch.Environment, listName, targetPath, format string) (*dat.Index, error) {
