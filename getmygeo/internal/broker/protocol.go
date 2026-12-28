@@ -17,14 +17,26 @@ import (
 // MaxFrameSize bounds a single IPC line exchanged between child and broker.
 const MaxFrameSize = 64 * 1024
 
+// MaxActiveRuns caps the number of in-flight update descriptors accepted in
+// one OpHookSync message.
+const MaxActiveRuns = 64
+
 // IPC operations supported over the broker/child socketpair.
 const (
 	OpPing         = "ping"
 	OpHookTrigger  = "hook.trigger"
+	OpHookSync     = "hook.sync"
 	OpReload       = "reload"
 	OpConfigMutate = "config.mutate"
 	OpOpenRoot     = "sandbox.open_root"
 )
+
+// ActiveRun identifies one in-flight list update used by the broker to hold
+// matching debounced hooks until a batch finishes.
+type ActiveRun struct {
+	List  string `json:"list"`
+	Group string `json:"group,omitempty"`
+}
 
 // Request is sent by the unprivileged child daemon to the root broker.
 // It intentionally cannot carry shell commands, script paths, service names,
@@ -35,6 +47,7 @@ type Request struct {
 	List     string              `json:"list,omitempty"`
 	Group    string              `json:"group,omitempty"`
 	Changed  bool                `json:"changed,omitempty"`
+	Active   []ActiveRun         `json:"active,omitempty"`
 	Mutation *uci.ConfigMutation `json:"mutation,omitempty"`
 	Category string              `json:"category,omitempty"`
 	Path     string              `json:"path,omitempty"`

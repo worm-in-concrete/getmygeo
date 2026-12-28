@@ -165,6 +165,12 @@ func (b *Broker) handleRequest(req Request) Response {
 		}
 		return Response{OK: true, Triggered: n}
 
+	case OpHookSync:
+		if err := b.runner.SyncActive(req.Active); err != nil {
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true}
+
 	case OpReload:
 		if err := b.reloadFn(); err != nil {
 			logging.L.Warn("broker: config reload failed", "err", err)
@@ -500,6 +506,25 @@ func (c *ChildClient) TriggerHook(ctx context.Context, listName, groupName strin
 	}
 	if !resp.OK {
 		return fmt.Errorf("broker hook.trigger: %s", resp.Error)
+	}
+	return nil
+}
+
+// SyncActive sends the current snapshot of in-flight list updates to the
+// broker so debounced hooks wait for matching batch runs to finish.
+func (c *ChildClient) SyncActive(ctx context.Context, active []ActiveRun) error {
+	if len(active) > MaxActiveRuns {
+		active = active[:MaxActiveRuns]
+	}
+	resp, err := c.call(ctx, Request{
+		Op:     OpHookSync,
+		Active: active,
+	})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("broker hook.sync: %s", resp.Error)
 	}
 	return nil
 }

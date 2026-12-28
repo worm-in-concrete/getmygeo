@@ -43,31 +43,39 @@ type HookHandler func(ctx context.Context, ev HookEvent, execFn ExecFunc) error
 type HookRunnerOptions struct {
 	Exec            ExecFunc
 	DefaultDebounce time.Duration
+	MaxWait         time.Duration
 	HookTimeout     time.Duration
 	FileExists      func(path string) bool
 	LookPath        func(name string) (string, error)
+	Now             func() time.Time
 }
 
 type pendingHook struct {
-	hook   uci.Hook
-	timer  *time.Timer
-	lists  map[string]struct{}
-	groups map[string]struct{}
+	hook            uci.Hook
+	timer           *time.Timer
+	gen             uint64
+	firstAt         time.Time
+	waitingForBatch bool
+	lists           map[string]struct{}
+	groups          map[string]struct{}
 }
 
 // HookRunner stores trusted hook definitions from UCI, coalesces rapid
-// updates with per-hook debouncing, and serializes hook execution.
+// updates with per-hook batch-aware debouncing, and serializes hook execution.
 type HookRunner struct {
 	execFn          ExecFunc
 	defaultDebounce time.Duration
+	maxWait         time.Duration
 	hookTimeout     time.Duration
 	fileExists      func(path string) bool
 	lookPath        func(name string) (string, error)
+	nowFn           func() time.Time
 	handlers        map[string]HookHandler
 
 	mu       sync.Mutex
 	hooks    []uci.Hook
 	pending  map[string]*pendingHook
+	active   []ActiveRun
 	closed   bool
 	wg       sync.WaitGroup
 	hookLock map[string]*sync.Mutex
@@ -100,12 +108,18 @@ func NewHookRunner(opts HookRunnerOptions) *HookRunner {
 		lookPath = exec.LookPath
 	}
 
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	r := &HookRunner{
 		execFn:          execFn,
 		defaultDebounce: defDeb,
+		maxWait:         opts.MaxWait,
 		hookTimeout:     timeout,
 		fileExists:      exists,
 		lookPath:        lookPath,
+		nowFn:           nowFn,
 		handlers:        make(map[string]HookHandler),
 		pending:         make(map[string]*pendingHook),
 		hookLock:        make(map[string]*sync.Mutex),
@@ -204,6 +218,54 @@ func (r *HookRunner) TriggerHook(_ context.Context, listName, groupName string, 
 	return err
 }
 
+// SyncActive updates the snapshot of in-flight list updates so pending hooks
+// wait for matching batch runs to finish (bounded by maxWait) before starting
+// their quiet-window debounce timer.
+func (r *HookRunner) SyncActive(active []ActiveRun) error {
+	if len(active) > MaxActiveRuns {
+		return fmt.Errorf("broker: active run list exceeds maximum (%d)", MaxActiveRuns)
+	}
+	cp := make([]ActiveRun, len(active))
+	for i, run := range active {
+		if err := validateNameField("list", run.List); err != nil {
+			return err
+		}
+		if err := validateNameField("group", run.Group); err != nil {
+			return err
+		}
+		cp[i] = run
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.active = cp
+	now := r.nowFn()
+	for name, p := range r.pending {
+		waiting := r.hasActiveMatchLocked(&p.hook)
+		delay := r.delayForLocked(p.hook)
+		maxWait := r.maxWaitForLocked(delay)
+		remaining := maxWait - now.Sub(p.firstAt)
+		if remaining < 0 {
+			remaining = 0
+		}
+		if p.waitingForBatch && !waiting {
+			p.waitingForBatch = false
+			wait := delay
+			if remaining < wait {
+				wait = remaining
+			}
+			r.resetTimerLocked(name, p, wait)
+		} else if !p.waitingForBatch && waiting && remaining > 0 {
+			p.waitingForBatch = true
+			r.resetTimerLocked(name, p, remaining)
+		}
+	}
+	return nil
+}
+
 // Flush immediately dispatches any pending debounced hooks and waits for all
 // active hook executions to complete (or ctx to expire).
 func (r *HookRunner) Flush(ctx context.Context) error {
@@ -275,28 +337,68 @@ func (r *HookRunner) Close(ctx context.Context) error {
 	}
 }
 
-func (r *HookRunner) scheduleLocked(h uci.Hook, listName, groupName string) {
-	delay := r.defaultDebounce
+func (r *HookRunner) delayForLocked(h uci.Hook) time.Duration {
 	if h.Debounce > 0 {
-		delay = time.Duration(h.Debounce) * time.Second
+		return time.Duration(h.Debounce) * time.Second
 	}
+	return r.defaultDebounce
+}
 
-	if p, exists := r.pending[h.Name]; exists {
+func (r *HookRunner) maxWaitForLocked(delay time.Duration) time.Duration {
+	if r.maxWait > 0 {
+		return r.maxWait
+	}
+	const (
+		minMaxWait = 30 * time.Second
+		maxMaxWait = 5 * time.Minute
+	)
+	mw := delay * 6
+	if mw < minMaxWait {
+		mw = minMaxWait
+	}
+	if mw > maxMaxWait {
+		mw = maxMaxWait
+	}
+	return mw
+}
+
+func (r *HookRunner) hasActiveMatchLocked(h *uci.Hook) bool {
+	for i := range r.active {
+		if hookMatches(h, r.active[i].List, r.active[i].Group) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *HookRunner) resetTimerLocked(name string, p *pendingHook, wait time.Duration) {
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.gen++
+	gen := p.gen
+	p.timer = time.AfterFunc(wait, func() {
+		r.fire(name, gen)
+	})
+}
+
+func (r *HookRunner) scheduleLocked(h uci.Hook, listName, groupName string) {
+	now := r.nowFn()
+	delay := r.delayForLocked(h)
+	maxWait := r.maxWaitForLocked(delay)
+	waiting := r.hasActiveMatchLocked(&h)
+
+	p, exists := r.pending[h.Name]
+	if !exists {
+		p = &pendingHook{
+			hook:    h,
+			firstAt: now,
+			lists:   make(map[string]struct{}),
+			groups:  make(map[string]struct{}),
+		}
+		r.pending[h.Name] = p
+	} else {
 		p.hook = h
-		if listName != "" {
-			p.lists[listName] = struct{}{}
-		}
-		if groupName != "" {
-			p.groups[groupName] = struct{}{}
-		}
-		p.timer.Reset(delay)
-		return
-	}
-
-	p := &pendingHook{
-		hook:   h,
-		lists:  make(map[string]struct{}),
-		groups: make(map[string]struct{}),
 	}
 	if listName != "" {
 		p.lists[listName] = struct{}{}
@@ -304,17 +406,28 @@ func (r *HookRunner) scheduleLocked(h uci.Hook, listName, groupName string) {
 	if groupName != "" {
 		p.groups[groupName] = struct{}{}
 	}
-	name := h.Name
-	p.timer = time.AfterFunc(delay, func() {
-		r.fire(name)
-	})
-	r.pending[name] = p
+
+	remaining := maxWait - now.Sub(p.firstAt)
+	if remaining < 0 {
+		remaining = 0
+	}
+	wait := delay
+	if waiting && remaining > 0 {
+		p.waitingForBatch = true
+		wait = remaining
+	} else {
+		p.waitingForBatch = false
+		if remaining < wait {
+			wait = remaining
+		}
+	}
+	r.resetTimerLocked(h.Name, p, wait)
 }
 
-func (r *HookRunner) fire(name string) {
+func (r *HookRunner) fire(name string, gen uint64) {
 	r.mu.Lock()
 	p, ok := r.pending[name]
-	if !ok {
+	if !ok || p.gen != gen {
 		r.mu.Unlock()
 		return
 	}

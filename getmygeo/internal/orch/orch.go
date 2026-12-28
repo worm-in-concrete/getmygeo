@@ -48,6 +48,18 @@ const defaultParallel = 2
 // semaphore slot forever.
 const runTimeout = 5 * time.Minute
 
+// ActiveRun identifies one in-flight list update for batch-aware hook debouncing.
+type ActiveRun struct {
+	List  string
+	Group string
+}
+
+// ActiveSyncer receives snapshots of currently running list updates so
+// debounced post-update hooks can wait until matching batch runs complete.
+type ActiveSyncer interface {
+	SyncActiveRuns(ctx context.Context, runs []ActiveRun) error
+}
+
 // HookTrigger notifies the broker (or in-process hook runner) that a list
 // update deployed new content so matching post-hooks can run debounced.
 type HookTrigger interface {
@@ -88,6 +100,13 @@ type Orch struct {
 	// inflight prevents two runs of the same list. Keyed by list
 	// name; value is a zero-size struct.
 	inflight sync.Map
+
+	// active tracks the list→group pairs of in-flight updates for
+	// batch-aware hook debouncing. syncMu serializes snapshots sent
+	// to ActiveSyncer so broker IPC always observes monotonic state.
+	muActive sync.Mutex
+	active   map[string]string
+	syncMu   sync.Mutex
 
 	// wg tracks running goroutines so that Wait can block until
 	// they all finish.
@@ -132,6 +151,7 @@ func New(
 		store:   st,
 		env:     initial,
 		sem:     make(chan struct{}, parallel),
+		active:  make(map[string]string),
 		rootCtx: rootCtx,
 		next:    make(map[string]scheduled),
 		wake:    make(chan struct{}, 1),
@@ -164,6 +184,49 @@ func (o *Orch) HookTrigger() HookTrigger {
 	o.muHook.RLock()
 	defer o.muHook.RUnlock()
 	return o.hooks
+}
+
+func (o *Orch) markActive(name, group string) {
+	o.muActive.Lock()
+	if o.active == nil {
+		o.active = make(map[string]string)
+	}
+	o.active[name] = group
+	o.muActive.Unlock()
+}
+
+func (o *Orch) unmarkActive(name string) {
+	o.muActive.Lock()
+	delete(o.active, name)
+	o.muActive.Unlock()
+}
+
+func (o *Orch) syncActiveRuns() {
+	if o.rootCtx != nil && o.rootCtx.Err() != nil {
+		return
+	}
+	syncer, ok := o.HookTrigger().(ActiveSyncer)
+	if !ok {
+		return
+	}
+	o.syncMu.Lock()
+	defer o.syncMu.Unlock()
+
+	o.muActive.Lock()
+	var snap []ActiveRun
+	if len(o.active) > 0 {
+		snap = make([]ActiveRun, 0, len(o.active))
+		for listName, groupName := range o.active {
+			snap = append(snap, ActiveRun{List: listName, Group: groupName})
+		}
+	}
+	o.muActive.Unlock()
+
+	ctx, cancel := context.WithTimeout(o.rootCtx, 2*time.Second)
+	defer cancel()
+	if err := syncer.SyncActiveRuns(ctx, snap); err != nil {
+		logging.L.Debug("orch: hook active sync failed", "err", err)
+	}
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -262,9 +325,20 @@ func (o *Orch) UpdateWithOptions(caller wireframe.Caller, name string, opts Upda
 		return "already_running"
 	}
 
+	groupName := ""
+	if cfg := o.configSnapshot(); cfg != nil {
+		groupName = cfg.GroupOfList(name)
+	}
+	o.markActive(name, groupName)
+	o.syncActiveRuns()
+
 	o.wg.Add(1)
 	go func() {
 		defer o.wg.Done()
+		defer func() {
+			o.unmarkActive(name)
+			o.syncActiveRuns()
+		}()
 		defer o.inflight.Delete(name)
 		defer logging.Recover(o.rootCtx)
 		o.run(caller, name, opts)
