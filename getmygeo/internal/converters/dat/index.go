@@ -483,9 +483,8 @@ func ExtractGeoIPPlainStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writ
 // ExtractGeositeStream seeks directly to the section(s) matching tag in
 // idx and streams rules to w with O(1) memory.
 //
-// When canonical is false, output matches WriteGeositePlain (bare domain
-// rules, no attributes). When canonical is true, output matches
-// WriteGeositeCanonical (explicit prefixes and sorted true @attr tokens).
+// When canonical is false, output uses bare domain rules without attributes.
+// When canonical is true, output uses explicit prefixes and sorted true @attr tokens.
 func ExtractGeositeStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writer, canonical bool) (int, error) {
 	secs := idx.FindSections(tag)
 	if len(secs) == 0 {
