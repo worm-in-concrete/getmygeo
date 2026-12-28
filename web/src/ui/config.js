@@ -203,6 +203,8 @@ function makePathListEditor(opts) {
     return { el: el, errEl: errEl };
 }
 
+var SCOPE_TOKEN_RE = /^(\*|[A-Za-z0-9_.-]{1,64})$/;
+
 function normalizeTokenList(arr) {
     var seen = Object.create(null);
     var out = [];
@@ -261,6 +263,13 @@ function makeScopePicker(opts) {
     function addCustom() {
         var tokens = parseTokenList(customInput.value);
         if (tokens.length === 0) return;
+        for (var i = 0; i < tokens.length; i++) {
+            if (!SCOPE_TOKEN_RE.test(tokens[i])) {
+                setFieldError(errEl, tr('Only letters, digits, _, ., - or * are allowed'));
+                return;
+            }
+        }
+        setFieldError(errEl, '');
         customInput.value = '';
         if (tokens.indexOf('*') >= 0) {
             commit(['*']);
@@ -309,18 +318,18 @@ function makeScopePicker(opts) {
         } else {
             selected.forEach(function (tok) {
                 var label = tok === '*' ? tr('* (all)') : tok;
+                var textEl = h('span', { 'class': 'gmg-scope-chip__text' });
+                textEl.textContent = label;
+                var delBtn = h('button', {
+                    'type': 'button',
+                    'class': 'gmg-scope-chip__del',
+                    'title': tr('Remove'),
+                    'onclick': function () { removeToken(tok); },
+                }, '×');
+                delBtn.setAttribute('aria-label', tr('Remove') + ' ' + tok);
                 var chip = h('span', {
                     'class': 'gmg-scope-chip gmg-scope-chip--selected' + (tok === '*' ? ' gmg-scope-chip--all' : ''),
-                }, [
-                    h('span', { 'class': 'gmg-scope-chip__text' }, label),
-                    h('button', {
-                        'type': 'button',
-                        'class': 'gmg-scope-chip__del',
-                        'title': tr('Remove'),
-                        'aria-label': tr('Remove') + ' ' + tok,
-                        'onclick': function () { removeToken(tok); },
-                    }, '×'),
-                ]);
+                }, [textEl, delBtn]);
                 selectedEl.appendChild(chip);
             });
         }
