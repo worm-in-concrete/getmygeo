@@ -194,18 +194,12 @@ return view.extend({
 
         return Promise.all([
             uci.load('getmygeo').catch(function () { return {}; }),
-            api.call('meta.version', {}).then(function (resp) {
-                return { ok: true, resp: resp };
-            }).catch(function (err) {
-                return { ok: false, err: (err && err.message) || String(err) };
-            }),
             uci.load('system').catch(function () { return {}; }),
         ]);
     },
 
-    render: function (results) {
+    render: function () {
         var cv = api.configValidators;
-        var versionRes = results[1];
         var initial = readConfigState(cv);
         var prevData = JSON.parse(JSON.stringify(initial.data));
 
@@ -233,15 +227,8 @@ return view.extend({
             availableLists: collectNames('database'),
             availableGroups: collectNames('group'),
             systemTimezone: sysTz,
-            version: versionRes.ok ? versionRes.resp : null,
-            versionError: versionRes.ok ? null : versionRes.err,
-
             onPingProxy: function (proxyUrl) {
                 return api.call('daemon.ping_proxy', { proxy: proxyUrl });
-            },
-
-            onCheckUpdate: function () {
-                return api.call('meta.check_update', { force: true });
             },
 
             onReset: function () {

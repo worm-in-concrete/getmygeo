@@ -1,15 +1,5 @@
 /* Страница настроек (Configuration). */
 
-.gmg-config__meta {
-    font-size: var(--gmg-font-md);
-    color: var(--gmg-color-muted);
-    font-variant-numeric: tabular-nums;
-}
-
-.gmg-config__meta--err {
-    color: var(--gmg-color-err-fg);
-}
-
 .gmg-config__status {
     padding: 10px 14px;
     border-radius: var(--gmg-radius-md);
@@ -467,65 +457,6 @@
     .gmg-hook-scope {
         grid-template-columns: 1fr;
     }
-}
-
-/* ─── Секция About & Updates ──────────────────────────────── */
-
-.gmg-about__row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--gmg-gap-lg);
-    flex-wrap: wrap;
-}
-
-.gmg-about__info {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 0;
-}
-
-.gmg-about__ver {
-    font-size: var(--gmg-font-md);
-    font-variant-numeric: tabular-nums;
-    color: var(--text-color, #eee);
-}
-
-.gmg-about__status {
-    font-size: 12px;
-    color: var(--gmg-color-muted);
-    line-height: 1.4;
-}
-
-.gmg-about__status--ok {
-    color: var(--gmg-color-ok-fg);
-}
-
-.gmg-about__status--warn {
-    color: var(--gmg-color-warn-fg);
-}
-
-.gmg-about__status--err {
-    color: var(--gmg-color-err-fg);
-}
-
-.gmg-about__link {
-    color: var(--primary-color, #5a9fd4);
-    text-decoration: underline;
-}
-
-.gmg-about__btns {
-    display: flex;
-    align-items: center;
-    gap: var(--gmg-gap-sm);
-    flex-wrap: wrap;
-}
-
-.gmg-about__ext {
-    display: inline-flex;
-    align-items: center;
-    text-decoration: none;
 }
 
 /* ─── Нижняя панель действий ──────────────────────────────── */

@@ -19,5 +19,10 @@
         "title": "Configuration",
         "order": 20,
         "action": { "type": "view", "path": "getmygeo/config" }
+    },
+    "admin/services/getmygeo/about": {
+        "title": "About",
+        "order": 25,
+        "action": { "type": "view", "path": "getmygeo/about" }
     }
 }

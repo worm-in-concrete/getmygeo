@@ -33,6 +33,35 @@ function renderDashboard(type, lists) {
     ]);
 }
 
+function copyTargetPath(text) {
+    if (!text || text === '—') return Promise.resolve(false);
+    if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        return navigator.clipboard.writeText(text).then(function () {
+            return true;
+        }).catch(function () {
+            return fallbackCopyTarget(text);
+        });
+    }
+    return Promise.resolve(fallbackCopyTarget(text));
+}
+
+function fallbackCopyTarget(text) {
+    try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        var ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return !!ok;
+    } catch (e) {
+        return false;
+    }
+}
+
 // ─── Плитка одного списка ───────────────────────────────────
 
 function renderTile(list) {
@@ -83,7 +112,31 @@ function renderTile(list) {
             h('span', { 'class': 'gmg-tile__label' }, _('URL')),
             h('span', { 'class': 'gmg-tile__value' }, list.url || '—'),
             h('span', { 'class': 'gmg-tile__label' }, _('Target')),
-            h('span', { 'class': 'gmg-tile__value' }, list.target || '—'),
+            h('span', { 'class': 'gmg-tile__target-wrap' }, [
+                h('span', { 'class': 'gmg-tile__value' }, list.target || '—'),
+                h('button', {
+                    'type': 'button',
+                    'class': 'cbi-button gmg-tile__copy',
+                    'title': _('Copy target path'),
+                    'disabled': !list.target ? 'disabled' : null,
+                    'onclick': function (ev) {
+                        var btn = ev.currentTarget;
+                        var valEl = tile.querySelectorAll('.gmg-tile__value')[1];
+                        var path = valEl ? valEl.textContent : '';
+                        copyTargetPath(path).then(function (ok) {
+                            if (!ok) return;
+                            if (btn._gmgCopyTimer) clearTimeout(btn._gmgCopyTimer);
+                            btn.textContent = _('Copied');
+                            btn.classList.add('gmg-tile__copy--ok');
+                            btn._gmgCopyTimer = setTimeout(function () {
+                                btn.textContent = _('Copy');
+                                btn.classList.remove('gmg-tile__copy--ok');
+                                btn._gmgCopyTimer = null;
+                            }, 1400);
+                        });
+                    },
+                }, _('Copy')),
+            ]),
         ]),
         h('div', { 'class': 'gmg-tile__divider' }),
         h('div', { 'class': 'gmg-tile__foot' }, [
@@ -216,7 +269,11 @@ function applyTileMeta(tile, info) {
     var values = tile.querySelectorAll('.gmg-tile__value');
     if (values.length >= 2) {
         if (info.url !== undefined) values[0].textContent = info.url || '—';
-        if (info.target !== undefined) values[1].textContent = info.target || '—';
+        if (info.target !== undefined) {
+            values[1].textContent = info.target || '—';
+            var copyBtn = tile.querySelector('.gmg-tile__copy');
+            if (copyBtn) copyBtn.disabled = !info.target;
+        }
     }
 }
 
