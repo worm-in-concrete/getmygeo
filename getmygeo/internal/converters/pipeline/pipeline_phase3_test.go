@@ -230,3 +230,60 @@ func TestProcess_SanityDropPreservesOldAndForceBypasses(t *testing.T) {
 		t.Fatalf("deployed after force = %q, want %q", string(afterForce), body)
 	}
 }
+
+func TestProcess_MultiSelectTagFromDat(t *testing.T) {
+	dir := t.TempDir()
+	srcSB, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer func() { _ = srcSB.Close() }()
+
+	datPath := filepath.Join(dir, "multi.dat")
+	if err := dat.EncodeGeositeFile(dat.GeositeSections{
+		"YOUTUBE": {{Type: dat.TypeDomain, Value: "youtube.com"}},
+		"OPENAI":  {{Type: dat.TypeFull, Value: "chatgpt.com"}},
+		"IGNORE":  {{Type: dat.TypeDomain, Value: "noise.example"}},
+	}, datPath, srcSB); err != nil {
+		t.Fatalf("EncodeGeositeFile: %v", err)
+	}
+	rawDat, err := srcSB.ReadFile(sandbox.Tmp, datPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(rawDat)
+	}))
+	defer srv.Close()
+
+	sb, sc, cfg := setupPipelineTest(t)
+	list := &uci.List{
+		Name:      "multi-tag-plain",
+		Enabled:   true,
+		URL:       srv.URL + "/geosite.dat",
+		Type:      "domain",
+		OutType:   "plain",
+		SelectTag: "youtube, openai",
+	}
+	res, err := Process(context.Background(), Request{
+		List:    list,
+		Config:  cfg,
+		Sandbox: sb,
+		Scratch: sc,
+	})
+	if err != nil {
+		t.Fatalf("Process multi select_tag: %v", err)
+	}
+	if res.RecordCount != 2 {
+		t.Fatalf("RecordCount = %d, want 2", res.RecordCount)
+	}
+	outBytes, err := sb.ReadFile(sandbox.Output, res.TargetPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(outBytes)
+	if !strings.Contains(got, "domain:youtube.com\n") || !strings.Contains(got, "full:chatgpt.com\n") || strings.Contains(got, "noise.example") {
+		t.Fatalf("unexpected multi select_tag output: %q", got)
+	}
+}

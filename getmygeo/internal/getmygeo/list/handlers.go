@@ -313,6 +313,36 @@ func (h *Handlers) inspectTag(
 	})
 }
 
+func (h *Handlers) searchRules(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p SearchPayload,
+) wireframe.Response {
+	res, err := h.app.SearchRules(ctx, p.Name, p.Query, p.Mode, p.Limit)
+	if err != nil {
+		logging.L.DebugContext(ctx, "list: search failed",
+			"list", p.Name, "mode", p.Mode, "caller", caller.String(), "err", err)
+		return wireframe.NewError(err)
+	}
+
+	logging.L.DebugContext(ctx, "list: search",
+		"list", p.Name,
+		"mode", res.Mode,
+		"searched", res.Searched,
+		"matches", len(res.Matches),
+		"truncated", res.Truncated,
+	)
+
+	return wireframe.NewData(SearchResponse{
+		Query:     res.Query,
+		Mode:      res.Mode,
+		Searched:  res.Searched,
+		Skipped:   res.Skipped,
+		Truncated: res.Truncated,
+		Matches:   res.Matches,
+	})
+}
+
 // ─────────────────────────────────────────────────────────────────────────
 //  list.update / list.update_all
 // ─────────────────────────────────────────────────────────────────────────

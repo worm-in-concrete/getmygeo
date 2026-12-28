@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"strings"
 
 	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/converters/search"
 )
 
 type inspectSection struct {
@@ -29,38 +31,64 @@ type inspectOutput struct {
 	Sections   []inspectSection `json:"sections"`
 }
 
+type inspectFindOutput struct {
+	Query     string         `json:"query"`
+	Mode      string         `json:"mode"`
+	Files     int            `json:"files"`
+	Truncated bool           `json:"truncated"`
+	Matches   []search.Match `json:"matches"`
+}
+
 func runInspect(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
-	fileFlag := fs.String("in", "", "path to .dat file (can also be passed as positional arg)")
-	formatFlag := fs.String("format", "auto", "format: auto | geosite | geoip")
-	tagFlag := fs.String("tag", "", "extract rules for a single tag instead of listing tags")
+	fileFlag := fs.String("in", "", "path to file (positional args are also accepted; multiple files supported with --find)")
+	formatFlag := fs.String("format", "auto", "format: auto | geosite | geoip | dat | srs | mrs | json | dnsmasq | nftables | adblock | mihomo | plain")
+	tagFlag := fs.String("tag", "", "extract rules for one or more comma-separated tags from .dat")
+	findFlag := fs.String("find", "", "search for a domain, IP, CIDR, substring, or regex across one or more files")
+	modeFlag := fs.String("mode", "auto", "match mode for --find: auto | substring | exact | regex")
 	canonicalFlag := fs.Bool("canonical", false, "emit canonical rule prefixes and @attr (geosite only)")
 	searchFlag := fs.String("search", "", "case-insensitive substring filter for tag names")
 	sortFlag := fs.String("sort", "tag", "sort order: tag | count | size")
-	limitFlag := fs.Int("limit", 0, "max lines to output when --tag is set (0 = unlimited)")
+	limitFlag := fs.Int("limit", 0, "max lines/matches to output (0 = unlimited for --tag, default 100 for --find)")
 	jsonFlag := fs.Bool("json", false, "print output as JSON")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 
-	target := strings.TrimSpace(*fileFlag)
-	if target == "" && fs.NArg() > 0 {
-		target = fs.Arg(0)
-	}
-	if target == "" {
-		fmt.Fprintln(stderr, "inspect: path to .dat file is required")
-		fs.Usage()
-		return 2
-	}
 	if *limitFlag < 0 {
 		fmt.Fprintln(stderr, "inspect: --limit must be >= 0")
 		return 2
 	}
 
-	absPath, err := filepath.Abs(target)
+	var targets []string
+	if first := strings.TrimSpace(*fileFlag); first != "" {
+		targets = append(targets, first)
+	}
+	for _, a := range fs.Args() {
+		if s := strings.TrimSpace(a); s != "" {
+			targets = append(targets, s)
+		}
+	}
+	if len(targets) == 0 {
+		fmt.Fprintln(stderr, "inspect: path to file is required")
+		fs.Usage()
+		return 2
+	}
+
+	findQuery := strings.TrimSpace(*findFlag)
+	wantTag := strings.TrimSpace(*tagFlag)
+	if findQuery != "" && wantTag != "" {
+		fmt.Fprintln(stderr, "inspect: --tag and --find cannot be combined")
+		return 2
+	}
+	if findQuery != "" {
+		return runInspectFind(targets, *formatFlag, findQuery, *modeFlag, *limitFlag, *jsonFlag, stdout, stderr)
+	}
+
+	absPath, err := filepath.Abs(targets[0])
 	if err != nil {
 		fmt.Fprintf(stderr, "inspect: resolve path: %v\n", err)
 		return 1
@@ -79,13 +107,13 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	idx, err := buildDatIndexAuto(f, absPath, info.Size(), info.ModTime().UnixNano(), strings.ToLower(strings.TrimSpace(*formatFlag)))
+	idx, err := search.BuildDatIndexAuto(f, absPath, info.Size(), info.ModTime().UnixNano(), strings.ToLower(strings.TrimSpace(*formatFlag)))
 	if err != nil {
 		fmt.Fprintf(stderr, "inspect: %v\n", err)
 		return 1
 	}
 
-	if wantTag := strings.TrimSpace(*tagFlag); wantTag != "" {
+	if wantTag != "" {
 		return writeInspectTag(f, idx, wantTag, *canonicalFlag, *limitFlag, *jsonFlag, stdout, stderr)
 	}
 
@@ -119,39 +147,124 @@ func runInspect(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func buildDatIndexAuto(rs io.ReadSeeker, path string, size, mtime int64, format string) (*dat.Index, error) {
-	switch format {
-	case "geosite", "geoip":
-		return dat.BuildIndex(rs, format, size, mtime, "")
-	case "", "auto":
-		base := strings.ToLower(filepath.Base(path))
-		candidates := []string{"geosite", "geoip"}
-		if strings.Contains(base, "geoip") {
-			candidates = []string{"geoip", "geosite"}
-		}
-		var lastErr error
-		for _, cand := range candidates {
-			if _, err := rs.Seek(0, io.SeekStart); err != nil {
-				return nil, err
-			}
-			idx, err := dat.BuildIndex(rs, cand, size, mtime, "")
-			if err == nil && len(idx.Sections) > 0 {
-				return idx, nil
-			}
-			if err != nil {
-				lastErr = err
-			}
-		}
-		if lastErr != nil {
-			return nil, fmt.Errorf("auto-detect failed: %w", lastErr)
-		}
-		return dat.BuildIndex(rs, candidates[0], size, mtime, "")
-	default:
-		return nil, fmt.Errorf("unsupported format %q (want auto, geosite, or geoip)", format)
+func runInspectFind(
+	targets []string,
+	formatFlag, query, mode string,
+	limit int,
+	asJSON bool,
+	stdout, stderr io.Writer,
+) int {
+	m, err := search.NewMatcher(query, mode)
+	if err != nil {
+		fmt.Fprintf(stderr, "inspect: %v\n", err)
+		return 2
 	}
+	if limit == 0 {
+		limit = search.DefaultLimit
+	}
+	if limit > search.MaxLimit {
+		limit = search.MaxLimit
+	}
+
+	out := inspectFindOutput{
+		Query:   m.Query(),
+		Mode:    string(m.Mode()),
+		Matches: make([]search.Match, 0),
+	}
+
+	for _, target := range targets {
+		absPath, err := filepath.Abs(target)
+		if err != nil {
+			fmt.Fprintf(stderr, "inspect: resolve path: %v\n", err)
+			return 1
+		}
+
+		fmtName := strings.ToLower(strings.TrimSpace(formatFlag))
+		if fmtName == "" || fmtName == "auto" {
+			fmtName = search.DetectFormat(absPath)
+		}
+
+		f, err := os.Open(absPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "inspect: open %s: %v\n", absPath, err)
+			return 1
+		}
+
+		remaining := limit - len(out.Matches)
+		probeOnly := remaining <= 0
+		reqLimit := remaining
+		if probeOnly {
+			reqLimit = 1
+		}
+
+		var (
+			sub      []search.Match
+			subTrunc bool
+			serr     error
+		)
+		if fmtName == "dat" || fmtName == "geoip" || fmtName == "geosite" {
+			info, stErr := f.Stat()
+			if stErr != nil {
+				_ = f.Close()
+				fmt.Fprintf(stderr, "inspect: stat %s: %v\n", absPath, stErr)
+				return 1
+			}
+			idx, ierr := search.BuildDatIndexAuto(f, absPath, info.Size(), info.ModTime().UnixNano(), fmtName)
+			if ierr != nil {
+				_ = f.Close()
+				fmt.Fprintf(stderr, "inspect: %s: %v\n", absPath, ierr)
+				return 1
+			}
+			sub, subTrunc, serr = search.SearchDat(context.Background(), f, idx, "", absPath, m, reqLimit)
+		} else {
+			sub, subTrunc, serr = search.SearchStream(context.Background(), f, fmtName, "", absPath, m, reqLimit)
+		}
+		_ = f.Close()
+		if serr != nil {
+			fmt.Fprintf(stderr, "inspect: search %s: %v\n", absPath, serr)
+			return 1
+		}
+
+		out.Files++
+		if probeOnly {
+			if len(sub) > 0 || subTrunc {
+				out.Truncated = true
+				break
+			}
+			continue
+		}
+		out.Matches = append(out.Matches, sub...)
+		if subTrunc {
+			out.Truncated = true
+			break
+		}
+	}
+
+	if asJSON {
+		if err := writeJSON(stdout, out); err != nil {
+			fmt.Fprintf(stderr, "inspect: encode json: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+
+	fmt.Fprintf(stdout, "query=%q  mode=%s  files=%d  matches=%d",
+		out.Query, out.Mode, out.Files, len(out.Matches))
+	if out.Truncated {
+		fmt.Fprint(stdout, "  truncated=true")
+	}
+	fmt.Fprintln(stdout)
+	for _, match := range out.Matches {
+		if match.Tag != "" {
+			fmt.Fprintf(stdout, "%s [%s:%s]  %s\n", match.File, match.OutType, match.Tag, match.Rule)
+		} else {
+			fmt.Fprintf(stdout, "%s [%s]  %s\n", match.File, match.OutType, match.Rule)
+		}
+	}
+	return 0
 }
 
-func aggregateSections(idx *dat.Index, search, sortBy string) []inspectSection {
+func aggregateSections(idx *dat.Index, searchStr, sortBy string) []inspectSection {
 	merged := make(map[string]inspectSection, len(idx.Sections))
 	for _, sec := range idx.Sections {
 		tag := strings.ToUpper(strings.TrimSpace(sec.Tag))
@@ -165,7 +278,7 @@ func aggregateSections(idx *dat.Index, search, sortBy string) []inspectSection {
 		merged[tag] = cur
 	}
 
-	needle := strings.ToLower(strings.TrimSpace(search))
+	needle := strings.ToLower(strings.TrimSpace(searchStr))
 	out := make([]inspectSection, 0, len(merged))
 	for _, sec := range merged {
 		if needle != "" && !strings.Contains(strings.ToLower(sec.Tag), needle) {
@@ -290,7 +403,7 @@ func writeInspectTag(
 			Lines     []string `json:"lines"`
 		}{
 			Format:    idx.Format,
-			Tag:       strings.ToUpper(wantTag),
+			Tag:       strings.Join(dat.ParseTagList(wantTag), ","),
 			Count:     written,
 			Truncated: truncated,
 			Lines:     lines,

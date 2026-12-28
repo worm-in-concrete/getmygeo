@@ -13,6 +13,7 @@
 package list
 
 import (
+	"getmygeo/internal/converters/search"
 	"getmygeo/internal/getmygeo/app"
 )
 
@@ -125,6 +126,24 @@ type InspectTagResponse struct {
 	Total     int      `json:"total"`
 	Lines     []string `json:"lines"`
 	Truncated bool     `json:"truncated"`
+}
+
+// SearchPayload searches rules across one list or all compiled lists on disk.
+type SearchPayload struct {
+	Query string `json:"query" cli:"positional,required" help:"Domain, IP, CIDR, substring, or regex to find"`
+	Name  string `json:"name,omitempty" cli:"--name" help:"Restrict search to a single list (empty searches all)"`
+	Mode  string `json:"mode,omitempty" cli:"--mode" help:"Match mode: auto | substring | exact | regex"`
+	Limit int    `json:"limit,omitempty" cli:"--limit" help:"Maximum matches to return (default 100, max 500)"`
+}
+
+// SearchResponse returns matching rules from list.search.
+type SearchResponse struct {
+	Query     string         `json:"query"`
+	Mode      string         `json:"mode"`
+	Searched  int            `json:"searched"`
+	Skipped   int            `json:"skipped"`
+	Truncated bool           `json:"truncated"`
+	Matches   []search.Match `json:"matches"`
 }
 
 // ─── list.update ─────────────────────────────────────────────────────────

@@ -204,3 +204,72 @@ func TestBuildIndex_CountryCodeAfterEntries(t *testing.T) {
 		t.Fatalf("unexpected sections: %+v", idx.Sections)
 	}
 }
+
+func TestMultiTagExtractAndStreamAllRules(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer sb.Close()
+
+	sections := GeositeSections{
+		"YOUTUBE": {
+			{Type: TypeDomain, Value: "youtube.com"},
+		},
+		"OPENAI": {
+			{Type: TypeFull, Value: "chatgpt.com", Attrs: map[string]bool{"ai": true}},
+		},
+		"OTHER": {
+			{Type: TypeDomain, Value: "example.net"},
+		},
+	}
+	datPath := filepath.Join(dir, "site.dat")
+	if err := EncodeGeositeFile(sections, datPath, sb); err != nil {
+		t.Fatalf("EncodeGeositeFile: %v", err)
+	}
+
+	info, err := sb.Stat(sandbox.Tmp, datPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, err := sb.OpenReadSeek(sandbox.Tmp, datPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rs.Close()
+
+	idx, err := BuildIndex(rs, "geosite", info.Size(), info.ModTime().UnixNano(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	n, err := ExtractGeositeStream(rs, idx, "youtube, openai, YOUTUBE", &buf, true)
+	if err != nil {
+		t.Fatalf("ExtractGeositeStream multi-tag: %v", err)
+	}
+	if n != 2 {
+		t.Fatalf("count = %d, want 2", n)
+	}
+	want := "domain:youtube.com\nfull:chatgpt.com @ai\n"
+	if buf.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", buf.String(), want)
+	}
+
+	buf.Reset()
+	if _, err := ExtractGeositeStream(rs, idx, "youtube,missing", &buf, true); err == nil {
+		t.Fatal("expected error when any requested tag in multi-tag list is missing")
+	}
+
+	var seen []string
+	if err := StreamAllRules(rs, idx, true, func(tag, line string) (bool, error) {
+		seen = append(seen, tag+"="+line)
+		return len(seen) < 2, nil
+	}); err != nil {
+		t.Fatalf("StreamAllRules: %v", err)
+	}
+	if len(seen) != 2 {
+		t.Fatalf("StreamAllRules stopped early got %d entries: %v", len(seen), seen)
+	}
+}

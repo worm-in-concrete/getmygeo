@@ -194,3 +194,47 @@ func TestRunPingProxyWithMockHTTPProxy(t *testing.T) {
 		t.Fatalf("unexpected ping-proxy result: %+v", res)
 	}
 }
+
+func TestRunInspectMultiTagAndFind(t *testing.T) {
+	dir := t.TempDir()
+	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sb.Close() }()
+
+	datPath := filepath.Join(dir, "site.dat")
+	if err := dat.EncodeGeositeFile(dat.GeositeSections{
+		"YOUTUBE": {{Type: dat.TypeDomain, Value: "youtube.com"}},
+		"OPENAI":  {{Type: dat.TypeFull, Value: "chatgpt.com"}},
+	}, datPath, sb); err != nil {
+		t.Fatal(err)
+	}
+	plainPath := filepath.Join(dir, "ips.txt")
+	if err := os.WriteFile(plainPath, []byte("8.8.8.0/24\nyoutube.com\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := runInspect([]string{"--tag", "youtube,openai", datPath}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("inspect multi-tag failed (code=%d): %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "youtube.com") || !strings.Contains(out.String(), "full:chatgpt.com") {
+		t.Fatalf("unexpected multi-tag output: %q", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = runInspect([]string{"--find", "music.youtube.com", "--json", datPath, plainPath}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("inspect --find failed (code=%d): %s", code, errBuf.String())
+	}
+	var findRes inspectFindOutput
+	if err := json.Unmarshal(out.Bytes(), &findRes); err != nil {
+		t.Fatalf("unmarshal find json: %v (%s)", err, out.String())
+	}
+	if findRes.Files != 2 || len(findRes.Matches) != 2 || findRes.Matches[0].Tag != "YOUTUBE" {
+		t.Fatalf("unexpected --find result: %+v", findRes)
+	}
+}

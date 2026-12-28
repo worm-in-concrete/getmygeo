@@ -63,19 +63,60 @@ func (idx *Index) Tags() []string {
 	return out
 }
 
-// FindSections returns all section entries matching tag (case-insensitive).
-func (idx *Index) FindSections(tag string) []SectionIndex {
-	if idx == nil {
+// ParseTagList parses a single tag or comma/whitespace-separated tag list
+// (for example "youtube,openai" or "ru, category-ru") into deduplicated
+// uppercase tags while preserving caller order.
+func ParseTagList(raw string) []string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == '\n' || r == '\r'
+	})
+	if len(parts) == 0 {
 		return nil
 	}
-	want := strings.ToUpper(tag)
-	var out []SectionIndex
-	for _, s := range idx.Sections {
-		if strings.ToUpper(s.Tag) == want {
-			out = append(out, s)
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		u := strings.ToUpper(p)
+		if _, ok := seen[u]; ok {
+			continue
 		}
+		seen[u] = struct{}{}
+		out = append(out, u)
 	}
 	return out
+}
+
+// FindSectionsStrict returns all section entries matching one or more tags in
+// tag (case-insensitive, comma/whitespace-separated) along with any requested
+// tags that are absent from idx.
+func (idx *Index) FindSectionsStrict(tag string) (matched []SectionIndex, missing []string) {
+	wants := ParseTagList(tag)
+	if len(wants) == 0 {
+		return nil, nil
+	}
+	if idx == nil {
+		return nil, wants
+	}
+	byTag := make(map[string][]SectionIndex, len(idx.Sections))
+	for _, s := range idx.Sections {
+		u := strings.ToUpper(s.Tag)
+		byTag[u] = append(byTag[u], s)
+	}
+	for _, w := range wants {
+		if secs := byTag[w]; len(secs) > 0 {
+			matched = append(matched, secs...)
+		} else {
+			missing = append(missing, w)
+		}
+	}
+	return matched, missing
+}
+
+// FindSections returns all section entries matching one or more tags in tag
+// (case-insensitive, comma/whitespace-separated).
+func (idx *Index) FindSections(tag string) []SectionIndex {
+	matched, _ := idx.FindSectionsStrict(tag)
+	return matched
 }
 
 // ValidFor reports whether idx matches the expected source metadata.
@@ -429,7 +470,13 @@ func BuildIndex(rs io.ReadSeeker, format string, size, mtime int64, sha256Hex st
 // ExtractGeoIPPlainStream seeks directly to the section(s) matching tag
 // in idx and streams CIDR lines ("ip/prefix\n") to w with O(1) memory.
 func ExtractGeoIPPlainStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writer) (int, error) {
-	secs := idx.FindSections(tag)
+	secs, missing := idx.FindSectionsStrict(tag)
+	if len(missing) > 0 {
+		if len(missing) == 1 && len(ParseTagList(tag)) == 1 {
+			return 0, fmt.Errorf("tag %q not found in .dat", missing[0])
+		}
+		return 0, fmt.Errorf("tag(s) %s not found in .dat", strings.Join(missing, ", "))
+	}
 	if len(secs) == 0 {
 		return 0, fmt.Errorf("tag %q not found in .dat", tag)
 	}
@@ -486,7 +533,13 @@ func ExtractGeoIPPlainStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writ
 // When canonical is false, output uses bare domain rules without attributes.
 // When canonical is true, output uses explicit prefixes and sorted true @attr tokens.
 func ExtractGeositeStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writer, canonical bool) (int, error) {
-	secs := idx.FindSections(tag)
+	secs, missing := idx.FindSectionsStrict(tag)
+	if len(missing) > 0 {
+		if len(missing) == 1 && len(ParseTagList(tag)) == 1 {
+			return 0, fmt.Errorf("tag %q not found in .dat", missing[0])
+		}
+		return 0, fmt.Errorf("tag(s) %s not found in .dat", strings.Join(missing, ", "))
+	}
 	if len(secs) == 0 {
 		return 0, fmt.Errorf("tag %q not found in .dat", tag)
 	}
@@ -576,4 +629,102 @@ func ExtractGeositeStream(rs io.ReadSeeker, idx *Index, tag string, w io.Writer,
 		return written, err
 	}
 	return written, nil
+}
+
+// StreamAllRules walks every section in idx in file order and invokes fn(tag, line)
+// for each formatted entry using O(1) memory. Returning cont=false stops walking
+// early without treating the stop as an error.
+func StreamAllRules(rs io.ReadSeeker, idx *Index, canonical bool, fn func(tag, line string) (bool, error)) error {
+	if idx == nil {
+		return fmt.Errorf("dat stream: nil index")
+	}
+	sr, err := newStreamReader(rs)
+	if err != nil {
+		return err
+	}
+	var attrs []string
+	var sb strings.Builder
+
+	for _, sec := range idx.Sections {
+		secTag := strings.ToUpper(sec.Tag)
+		if err := sr.seekTo(sec.Offset); err != nil {
+			return err
+		}
+		limit := sec.Offset + sec.Length
+		for sr.pos < limit {
+			f, wt, err := sr.key()
+			if err != nil {
+				return err
+			}
+			if f != 2 || wt != 2 {
+				if err := sr.skip(wt); err != nil {
+					return err
+				}
+				continue
+			}
+			entryLen, err := sr.readLength()
+			if err != nil {
+				return err
+			}
+			entryBytes, err := sr.readBytes(entryLen)
+			if err != nil {
+				return err
+			}
+			var line string
+			if idx.Format == "geoip" {
+				c, cerr := decodeCIDR(entryBytes)
+				if cerr != nil {
+					return cerr
+				}
+				line = fmt.Sprintf("%s/%d", net.IP(c.IP), c.Prefix)
+			} else {
+				r, derr := decodeDomain(entryBytes)
+				if derr != nil {
+					return fmt.Errorf("Domain: %w", derr)
+				}
+				var prefix string
+				switch r.Type {
+				case TypePlain:
+					prefix = "keyword:"
+				case TypeRegex:
+					prefix = "regexp:"
+				case TypeDomain:
+					if canonical {
+						prefix = "domain:"
+					}
+				case TypeFull:
+					prefix = "full:"
+				default:
+					continue
+				}
+				sb.Reset()
+				if prefix != "" {
+					sb.WriteString(prefix)
+				}
+				sb.WriteString(r.Value)
+				if canonical && len(r.Attrs) > 0 {
+					attrs = attrs[:0]
+					for k, v := range r.Attrs {
+						if v && k != "" {
+							attrs = append(attrs, k)
+						}
+					}
+					sort.Strings(attrs)
+					for _, a := range attrs {
+						sb.WriteString(" @")
+						sb.WriteString(a)
+					}
+				}
+				line = sb.String()
+			}
+			cont, ferr := fn(secTag, line)
+			if ferr != nil {
+				return ferr
+			}
+			if !cont {
+				return nil
+			}
+		}
+	}
+	return nil
 }
