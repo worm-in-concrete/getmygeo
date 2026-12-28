@@ -288,8 +288,8 @@ function buildSections(src, globals) {
                             label: _('Select tag (.dat input)'),
                             kind: 'text',
                             value: src.select_tag || '',
-                            placeholder: 'category-ru',
-                            help: _('Tag to extract when a source is a multi-tag .dat file.'),
+                            placeholder: 'youtube, openai',
+                            help: _('Tag or comma-separated tags (e.g. youtube,openai) to extract when a source is a multi-tag .dat file.'),
                         },
                     ],
                 },
@@ -335,6 +335,7 @@ function buildSections(src, globals) {
                                 { value: 'domain', label: _('Domain only') },
                                 { value: 'ip', label: _('IP only') },
                             ],
+                            help: _('Filters a mixed source into one output file. Create two lists with different split modes to produce separate Domain and IP files.'),
                         },
                         {
                             name: 'aggregate',

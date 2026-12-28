@@ -78,6 +78,17 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			h.inspectTag,
 		)
 
+		wireframe.Register[SearchPayload](
+			pnl,
+			"list.search",
+			wireframe.Spec{
+				Access: wireframe.AccessRead,
+				Help:   "Search rules across compiled lists by domain, IP, CIDR, substring, or regex",
+			},
+			nil,
+			h.searchRules,
+		)
+
 		wireframe.Register[UpdatePayload](
 			pnl,
 			"list.update",

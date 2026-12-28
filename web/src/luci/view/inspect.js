@@ -53,6 +53,14 @@ return view.extend({
                     limit: limit || 200,
                 });
             },
+            onSearch: function (name, query, mode, limit) {
+                return api.call('list.search', {
+                    name: name || '',
+                    query: query,
+                    mode: mode || 'auto',
+                    limit: limit || 100,
+                });
+            },
         });
     },
 });

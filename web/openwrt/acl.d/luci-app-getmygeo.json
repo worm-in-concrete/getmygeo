@@ -35,6 +35,7 @@
                     "list.status",
                     "list.inspect",
                     "list.inspect_tag",
+                    "list.search",
                     "list.help",
                     "group.all"
                 ]

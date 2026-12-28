@@ -96,6 +96,7 @@ export function renderPage(opts) {
     });
 
     var state = {
+        pageMode: 'tags', // 'tags' | 'search'
         listName: '',
         loading: false,
         format: '',
@@ -120,6 +121,16 @@ export function renderPage(opts) {
         previewTruncated: false,
         previewLines: [],
         previewFilter: '',
+        ruleSearchScope: '',
+        ruleSearchQuery: '',
+        ruleSearchMode: 'auto',
+        ruleSearchLoading: false,
+        ruleSearchRan: false,
+        ruleSearchError: '',
+        ruleSearchSearched: 0,
+        ruleSearchSkipped: 0,
+        ruleSearchTruncated: false,
+        ruleSearchMatches: [],
     };
 
     var statusEl = h('div', { 'class': 'gmg-config__status', 'style': 'display:none;' });
@@ -279,6 +290,7 @@ export function renderPage(opts) {
         }
         state.visibleLimit = PAGE_STEP;
         updateSortButtons();
+    setPageMode('tags');
         renderTable();
     }
 
@@ -292,8 +304,8 @@ export function renderPage(opts) {
     // ─── Render tags table ─────────────────────────────────────
 
     function renderTable() {
-        tbodyEl.innerHTML = '';
-        footerEl.innerHTML = '';
+        tbodyEl.textContent = '';
+        footerEl.textContent = '';
 
         if (!state.listName) {
             countBadgeEl.textContent = '';
@@ -404,7 +416,7 @@ export function renderPage(opts) {
 
     function renderSide() {
         renderSideTabs();
-        sideBodyEl.innerHTML = '';
+        sideBodyEl.textContent = '';
 
         if (state.sideTab === 'preview') {
             if (!state.previewTag) {
@@ -590,7 +602,7 @@ export function renderPage(opts) {
 
     // ─── Load list index ───────────────────────────────────────
 
-    function loadList(name) {
+    function loadList(name, onDone) {
         state.listName = name || '';
         state.sections = [];
         state.format = '';
@@ -650,6 +662,7 @@ export function renderPage(opts) {
                 renderSummary();
                 renderTable();
                 renderSide();
+                if (typeof onDone === 'function') onDone();
             });
     }
 
@@ -799,18 +812,294 @@ export function renderPage(opts) {
         ]),
     ]);
 
+    var pickerEl = h('div', { 'class': 'gmg-inspect__picker' }, [
+        h('label', { 'class': 'gmg-field__label gmg-inspect__picker-label' }, tr('Compiled .dat list')),
+        selectEl,
+        refreshBtn,
+    ]);
+
+    // ─── Rule search workspace (all formats & lists) ───────────
+    var scopeSelectEl = h('select', {
+        'class': 'cbi-input-select gmg-field__input gmg-inspect__scope-select',
+        'onchange': function () {
+            state.ruleSearchScope = scopeSelectEl.value;
+        },
+    });
+    scopeSelectEl.appendChild(
+        h('option', { 'value': '' }, tr('All lists (') + allLists.length + ')')
+    );
+    allLists.forEach(function (l) {
+        var fmt = l.output_type || 'dat';
+        scopeSelectEl.appendChild(h('option', { 'value': l.name }, l.name + ' (' + fmt + ')'));
+    });
+
+    var ruleQueryInput = h('input', {
+        'type': 'text',
+        'class': 'cbi-input-text gmg-field__input gmg-inspect__rule-input',
+        'placeholder': tr('youtube.com, 8.8.8.8, 1.2.3.0/24 or regex...'),
+    });
+    ruleQueryInput.addEventListener('input', function () {
+        state.ruleSearchQuery = ruleQueryInput.value;
+    });
+    ruleQueryInput.addEventListener('keydown', function (ev) {
+        if (ev.key === 'Enter') {
+            ev.preventDefault();
+            runRuleSearch();
+        }
+    });
+
+    var ruleModeSelect = h('select', {
+        'class': 'cbi-input-select gmg-field__input gmg-inspect__mode-select',
+        'onchange': function () {
+            state.ruleSearchMode = ruleModeSelect.value;
+        },
+    }, [
+        { value: 'auto', label: tr('Smart (domain / IP / CIDR)') },
+        { value: 'substring', label: tr('Substring') },
+        { value: 'exact', label: tr('Exact rule') },
+        { value: 'regex', label: tr('Regex (RE2)') },
+    ].map(function (item) {
+        return h('option', { 'value': item.value }, item.label);
+    }));
+
+    var runSearchBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button cbi-button-apply gmg-btn',
+        'onclick': function () { runRuleSearch(); },
+    }, tr('Search'));
+
+    var clearRuleQueryBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-inspect__clear-search',
+        'title': tr('Clear query'),
+        'onclick': function () {
+            ruleQueryInput.value = '';
+            state.ruleSearchQuery = '';
+            state.ruleSearchRan = false;
+            state.ruleSearchError = '';
+            state.ruleSearchMatches = [];
+            renderSearchResults();
+            ruleQueryInput.focus();
+        },
+    }, '×');
+
+    var searchStatsEl = h('span', { 'class': 'gmg-inspect__count' });
+    var searchTbodyEl = h('tbody');
+
+    function openDatTagFromMatch(listName, tag) {
+        setPageMode('tags');
+        if (state.listName !== listName) {
+            selectEl.value = listName;
+            loadList(listName, function () {
+                if (tag && !state.selectedSet[tag]) {
+                    state.selectedSet[tag] = true;
+                    state.selected.push(tag);
+                }
+                openPreview(tag);
+                renderTable();
+            });
+        } else {
+            if (tag && !state.selectedSet[tag]) {
+                state.selectedSet[tag] = true;
+                state.selected.push(tag);
+            }
+            openPreview(tag);
+            renderTable();
+        }
+    }
+
+    function renderSearchResults() {
+        searchTbodyEl.textContent = '';
+
+        if (state.ruleSearchLoading) {
+            searchStatsEl.textContent = tr('Searching…');
+            searchTbodyEl.appendChild(h('tr', {}, [
+                h('td', { 'colspan': '5', 'class': 'gmg-inspect__empty-cell' }, tr('Searching compiled lists…')),
+            ]));
+            return;
+        }
+
+        if (state.ruleSearchError) {
+            searchStatsEl.textContent = '';
+            searchTbodyEl.appendChild(h('tr', {}, [
+                h('td', { 'colspan': '5', 'class': 'gmg-inspect__empty-cell gmg-inspect__err-cell' }, state.ruleSearchError),
+            ]));
+            return;
+        }
+
+        if (!state.ruleSearchRan) {
+            searchStatsEl.textContent = '';
+            searchTbodyEl.appendChild(h('tr', {}, [
+                h('td', { 'colspan': '5', 'class': 'gmg-inspect__empty-cell' },
+                    tr('Enter a domain, IP, CIDR, substring, or RE2 regex to search across your lists.')),
+            ]));
+            return;
+        }
+
+        var parts = [fmtNum(state.ruleSearchMatches.length) + ' ' + tr('matches')];
+        parts.push(fmtNum(state.ruleSearchSearched) + ' ' + tr('lists searched'));
+        if (state.ruleSearchSkipped > 0) {
+            parts.push(fmtNum(state.ruleSearchSkipped) + ' ' + tr('skipped'));
+        }
+        if (state.ruleSearchTruncated) {
+            parts.push(tr('truncated at limit'));
+        }
+        searchStatsEl.textContent = parts.join(' · ');
+
+        if (state.ruleSearchMatches.length === 0) {
+            searchTbodyEl.appendChild(h('tr', {}, [
+                h('td', { 'colspan': '5', 'class': 'gmg-inspect__empty-cell' }, tr('No matching rules found.')),
+            ]));
+            return;
+        }
+
+        state.ruleSearchMatches.forEach(function (m) {
+            var actions = [];
+            if (m.tag && m.list) {
+                actions.push(h('button', {
+                    'type': 'button',
+                    'class': 'cbi-button gmg-btn gmg-inspect__preview-btn',
+                    'title': tr('Inspect tag in .dat viewer'),
+                    'onclick': function () { openDatTagFromMatch(m.list, m.tag); },
+                }, tr('Inspect')));
+            }
+            actions.push(h('button', {
+                'type': 'button',
+                'class': 'cbi-button gmg-btn gmg-inspect__preview-btn',
+                'onclick': function () {
+                    copyText(m.rule).then(function (ok) {
+                        showStatus(ok ? tr('Rule copied.') : tr('Copy failed.'), ok ? 'ok' : 'err');
+                    });
+                },
+            }, tr('Copy')));
+
+            searchTbodyEl.appendChild(h('tr', { 'class': 'gmg-inspect__srow' }, [
+                h('td', { 'class': 'gmg-inspect__slist' }, m.list || '—'),
+                h('td', { 'class': 'gmg-inspect__sfmt' }, [
+                    h('span', { 'class': 'gmg-inspect__fmt-badge' }, m.output_type || 'plain'),
+                ]),
+                h('td', { 'class': 'gmg-inspect__stag' }, m.tag || '—'),
+                h('td', { 'class': 'gmg-inspect__srule' }, m.rule || ''),
+                h('td', { 'class': 'gmg-inspect__act' }, actions),
+            ]));
+        });
+    }
+
+    function runRuleSearch() {
+        var q = ruleQueryInput.value.trim();
+        state.ruleSearchQuery = q;
+        showStatus('', 'ok');
+        if (!q) {
+            state.ruleSearchError = tr('Enter a search query first.');
+            state.ruleSearchRan = false;
+            renderSearchResults();
+            return;
+        }
+        if (typeof o.onSearch !== 'function') {
+            state.ruleSearchError = tr('Rule search is unavailable in this mode.');
+            renderSearchResults();
+            return;
+        }
+        state.ruleSearchLoading = true;
+        state.ruleSearchError = '';
+        runSearchBtn.disabled = true;
+        renderSearchResults();
+
+        Promise.resolve()
+            .then(function () {
+                return o.onSearch(state.ruleSearchScope, q, state.ruleSearchMode, 100);
+            })
+            .then(function (resp) {
+                var d = unwrapData(resp) || {};
+                state.ruleSearchRan = true;
+                state.ruleSearchSearched = typeof d.searched === 'number' ? d.searched : 0;
+                state.ruleSearchSkipped = typeof d.skipped === 'number' ? d.skipped : 0;
+                state.ruleSearchTruncated = !!d.truncated;
+                state.ruleSearchMatches = Array.isArray(d.matches) ? d.matches : [];
+            })
+            .catch(function (err) {
+                state.ruleSearchRan = false;
+                state.ruleSearchError = (err && err.message) || String(err);
+            })
+            .then(function () {
+                state.ruleSearchLoading = false;
+                runSearchBtn.disabled = false;
+                renderSearchResults();
+            });
+    }
+
+    var searchSectionEl = h('div', { 'class': 'gmg-inspect__search-panel' }, [
+        h('div', { 'class': 'gmg-inspect__searchbar' }, [
+            scopeSelectEl,
+            h('div', { 'class': 'gmg-inspect__search-wrap gmg-inspect__rule-wrap' }, [
+                ruleQueryInput,
+                clearRuleQueryBtn,
+            ]),
+            ruleModeSelect,
+            runSearchBtn,
+        ]),
+        h('section', { 'class': 'gmg-section gmg-inspect__results' }, [
+            h('div', { 'class': 'gmg-section__head gmg-section__head--row' }, [
+                h('span', { 'class': 'gmg-section__title' }, tr('Matching rules')),
+                searchStatsEl,
+            ]),
+            h('div', { 'class': 'gmg-inspect__table-wrap' }, [
+                h('table', { 'class': 'gmg-inspect__table gmg-inspect__search-table' }, [
+                    h('thead', {}, [
+                        h('tr', {}, [
+                            h('th', { 'class': 'gmg-inspect__sth-list' }, tr('List')),
+                            h('th', { 'class': 'gmg-inspect__sth-fmt' }, tr('Format')),
+                            h('th', { 'class': 'gmg-inspect__sth-tag' }, tr('Tag')),
+                            h('th', { 'class': 'gmg-inspect__sth-rule' }, tr('Rule')),
+                            h('th', { 'class': 'gmg-inspect__sth-act' }, tr('Action')),
+                        ]),
+                    ]),
+                    searchTbodyEl,
+                ]),
+            ]),
+        ]),
+    ]);
+
+    var browseModeBtn = h('button', {
+        'type': 'button',
+        'class': 'gmg-inspect__mode-btn gmg-inspect__mode-btn--active',
+        'onclick': function () { setPageMode('tags'); },
+    }, tr('Browse .dat tags'));
+
+    var searchModeBtn = h('button', {
+        'type': 'button',
+        'class': 'gmg-inspect__mode-btn',
+        'onclick': function () {
+            setPageMode('search');
+            ruleQueryInput.focus();
+        },
+    }, tr('Search rules'));
+
+    function setPageMode(mode) {
+        state.pageMode = mode === 'search' ? 'search' : 'tags';
+        var isSearch = state.pageMode === 'search';
+        browseModeBtn.className = 'gmg-inspect__mode-btn' + (!isSearch ? ' gmg-inspect__mode-btn--active' : '');
+        searchModeBtn.className = 'gmg-inspect__mode-btn' + (isSearch ? ' gmg-inspect__mode-btn--active' : '');
+        pickerEl.hidden = isSearch;
+        workspace.hidden = isSearch;
+        searchSectionEl.hidden = !isSearch;
+        summaryEl.hidden = isSearch;
+        if (isSearch) renderSearchResults();
+    }
+
     var root = h('div', { 'class': 'gmg-page gmg-inspect' }, [
         h('div', { 'class': 'gmg-page__head' }, [
             h('h2', { 'class': 'gmg-page__title' }, tr('Inspect')),
             summaryEl,
         ]),
         statusEl,
-        h('div', { 'class': 'gmg-inspect__picker' }, [
-            h('label', { 'class': 'gmg-field__label gmg-inspect__picker-label' }, tr('Compiled .dat list')),
-            selectEl,
-            refreshBtn,
+        h('div', { 'class': 'gmg-inspect__modes' }, [
+            browseModeBtn,
+            searchModeBtn,
         ]),
+        pickerEl,
         workspace,
+        searchSectionEl,
     ]);
 
     updateSortButtons();
