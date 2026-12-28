@@ -15,7 +15,7 @@ import (
 	"getmygeo/internal/version"
 )
 
-const updateCacheTTL = 10 * time.Minute
+const updateCacheTTL = 3 * time.Minute
 
 type proxyProvider interface {
 	GlobalProxy() string
