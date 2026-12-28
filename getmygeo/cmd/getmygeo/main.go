@@ -178,6 +178,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Client:")
 	fmt.Fprintln(os.Stderr, "  call <tag> [json]   send one command to a running daemon")
+	fmt.Fprintln(os.Stderr, "  help [command]      list registered RPC commands and flags")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "rpcd:")
 	fmt.Fprintln(os.Stderr, "  rpcd                speak the rpcd protocol on stdin/stdout")

@@ -33,6 +33,7 @@
                     "list.get",
                     "list.status",
                     "list.inspect",
+                    "list.inspect_tag",
                     "list.help",
                     "group.all"
                 ]

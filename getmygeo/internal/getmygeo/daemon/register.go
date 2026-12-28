@@ -80,7 +80,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			"daemon.ping_proxy",
 			wireframe.Spec{
 				Access: wireframe.AccessWrite,
-				Help:   "Check TCP reachability of a proxy URL",
+				Help:   "Check TCP reachability and outbound exit through a proxy URL",
 			},
 			nil,
 			h.pingProxy,

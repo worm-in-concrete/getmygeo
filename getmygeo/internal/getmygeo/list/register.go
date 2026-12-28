@@ -65,6 +65,19 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			h.inspect,
 		)
 
+		wireframe.Register[InspectTagPayload](
+			pnl,
+			"list.inspect_tag",
+			wireframe.Spec{
+				Access: wireframe.AccessRead,
+				Help:   "Preview rules inside one section tag of a compiled .dat file",
+			},
+			[]wireframe.Validator[InspectTagPayload]{
+				RequireExists(func(p InspectTagPayload) string { return p.Name }, a),
+			},
+			h.inspectTag,
+		)
+
 		wireframe.Register[UpdatePayload](
 			pnl,
 			"list.update",

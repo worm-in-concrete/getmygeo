@@ -47,6 +47,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -287,13 +288,104 @@ func (a *App) ReadTmpFile(path string) ([]byte, error) {
 	return a.ReadSandboxFile(sandbox.Tmp, path)
 }
 
-// InspectDatTags returns sorted section tags for a compiled .dat file
-// in sandbox.Output using streaming indexing (O(number of tags) RAM).
+var errPreviewLimit = errors.New("preview limit reached")
+
+type previewLineWriter struct {
+	limit int
+	lines []string
+	rem   []byte
+}
+
+func (w *previewLineWriter) Write(p []byte) (int, error) {
+	origLen := len(p)
+	if len(w.lines) >= w.limit {
+		return 0, errPreviewLimit
+	}
+	buf := p
+	if len(w.rem) > 0 {
+		buf = make([]byte, len(w.rem)+len(p))
+		copy(buf, w.rem)
+		copy(buf[len(w.rem):], p)
+		w.rem = nil
+	}
+	for {
+		i := -1
+		for j, b := range buf {
+			if b == '\n' {
+				i = j
+				break
+			}
+		}
+		if i < 0 {
+			break
+		}
+		line := strings.TrimSpace(strings.TrimSuffix(string(buf[:i]), "\r"))
+		if line != "" {
+			w.lines = append(w.lines, line)
+			if len(w.lines) >= w.limit {
+				return origLen, errPreviewLimit
+			}
+		}
+		buf = buf[i+1:]
+	}
+	if len(buf) > 0 {
+		w.rem = append(w.rem[:0], buf...)
+	}
+	return origLen, nil
+}
+
+func (w *previewLineWriter) Flush() {
+	if len(w.rem) == 0 || len(w.lines) >= w.limit {
+		return
+	}
+	line := strings.TrimSpace(strings.TrimSuffix(string(w.rem), "\r"))
+	if line != "" {
+		w.lines = append(w.lines, line)
+	}
+	w.rem = nil
+}
+
+func loadOrBuildDatIndex(env *orch.Environment, listName, targetPath, format string) (*dat.Index, error) {
+	info, err := env.Sandbox.Stat(sandbox.Output, targetPath)
+	if err != nil {
+		return nil, err
+	}
+	size := info.Size()
+	mtime := info.ModTime().UnixNano()
+
+	sidecarPath, hasSidecar := inspectSidecarPath(env.Sandbox, listName)
+	if hasSidecar {
+		if cached, ok := dat.LoadIndex(env.Sandbox, sandbox.State, sidecarPath, format, size, mtime, ""); ok {
+			return cached, nil
+		}
+	}
+
+	rs, err := env.Sandbox.OpenReadSeek(sandbox.Output, targetPath)
+	if err != nil {
+		return nil, err
+	}
+	defer rs.Close()
+
+	idx, err := dat.BuildIndex(rs, format, size, mtime, "")
+	if err != nil {
+		return nil, err
+	}
+	if hasSidecar {
+		if serr := dat.SaveIndex(env.Sandbox, sandbox.State, sidecarPath, idx); serr != nil {
+			logging.L.Debug("app: inspect sidecar save skipped",
+				"list", listName, "path", sidecarPath, "err", serr)
+		}
+	}
+	return idx, nil
+}
+
+// InspectDat returns the cached or freshly built section index for a compiled
+// .dat file in sandbox.Output using streaming indexing (O(number of tags) RAM).
 //
 // A persistent .idx sidecar is maintained under sandbox.State strictly
 // for this user-facing inspect operation so VPN core output directories
 // stay clean and intermediate pipeline runs never leave sidecars behind.
-func (a *App) InspectDatTags(listName, targetPath, typ string) ([]string, error) {
+func (a *App) InspectDat(listName, targetPath, typ string) (*dat.Index, error) {
 	if a.Orch == nil {
 		return nil, fmt.Errorf("app: no orchestrator configured")
 	}
@@ -303,46 +395,92 @@ func (a *App) InspectDatTags(listName, targetPath, typ string) ([]string, error)
 		format = "geoip"
 	}
 
-	var tags []string
+	var idx *dat.Index
 	err := a.Orch.WithEnvironment(func(env *orch.Environment) error {
-		info, err := env.Sandbox.Stat(sandbox.Output, targetPath)
+		built, err := loadOrBuildDatIndex(env, listName, targetPath, format)
 		if err != nil {
 			return err
 		}
-		size := info.Size()
-		mtime := info.ModTime().UnixNano()
-
-		sidecarPath, hasSidecar := inspectSidecarPath(env.Sandbox, listName)
-		if hasSidecar {
-			if cached, ok := dat.LoadIndex(env.Sandbox, sandbox.State, sidecarPath, format, size, mtime, ""); ok {
-				tags = cached.Tags()
-				return nil
-			}
-		}
-
-		rs, err := env.Sandbox.OpenReadSeek(sandbox.Output, targetPath)
-		if err != nil {
-			return err
-		}
-		defer rs.Close()
-
-		idx, err := dat.BuildIndex(rs, format, size, mtime, "")
-		if err != nil {
-			return err
-		}
-		if hasSidecar {
-			if serr := dat.SaveIndex(env.Sandbox, sandbox.State, sidecarPath, idx); serr != nil {
-				logging.L.Debug("app: inspect sidecar save skipped",
-					"list", listName, "path", sidecarPath, "err", serr)
-			}
-		}
-		tags = idx.Tags()
+		idx = built
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return tags, nil
+	return idx, nil
+}
+
+// InspectDatTags returns sorted section tags for a compiled .dat file.
+func (a *App) InspectDatTags(listName, targetPath, typ string) ([]string, error) {
+	idx, err := a.InspectDat(listName, targetPath, typ)
+	if err != nil {
+		return nil, err
+	}
+	return idx.Tags(), nil
+}
+
+// PreviewDatTag streams up to limit formatted rule lines for a single section
+// tag from a compiled .dat file using the cached .idx offset map.
+func (a *App) PreviewDatTag(listName, targetPath, typ, tag string, limit int) (lines []string, total int, truncated bool, err error) {
+	if a.Orch == nil {
+		return nil, 0, false, fmt.Errorf("app: no orchestrator configured")
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	format := "geosite"
+	if typ == "ip" {
+		format = "geoip"
+	}
+	wantTag := strings.ToUpper(strings.TrimSpace(tag))
+	if wantTag == "" {
+		return nil, 0, false, fmt.Errorf("tag is empty")
+	}
+
+	err = a.Orch.WithEnvironment(func(env *orch.Environment) error {
+		idx, ierr := loadOrBuildDatIndex(env, listName, targetPath, format)
+		if ierr != nil {
+			return ierr
+		}
+		secs := idx.FindSections(wantTag)
+		if len(secs) == 0 {
+			return fmt.Errorf("tag %q not found in .dat", wantTag)
+		}
+		for _, sec := range secs {
+			total += sec.Count
+		}
+
+		rs, oerr := env.Sandbox.OpenReadSeek(sandbox.Output, targetPath)
+		if oerr != nil {
+			return oerr
+		}
+		defer rs.Close()
+
+		pw := &previewLineWriter{
+			limit: limit,
+			lines: make([]string, 0, min(limit, 64)),
+		}
+		var xerr error
+		if format == "geoip" {
+			_, xerr = dat.ExtractGeoIPPlainStream(rs, idx, wantTag, pw)
+		} else {
+			_, xerr = dat.ExtractGeositeStream(rs, idx, wantTag, pw, true)
+		}
+		if xerr != nil && !errors.Is(xerr, errPreviewLimit) {
+			return xerr
+		}
+		pw.Flush()
+		lines = pw.lines
+		truncated = errors.Is(xerr, errPreviewLimit) || total > len(lines)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, false, err
+	}
+	return lines, total, truncated, nil
 }
 
 // RemoveInspectIndex deletes the cached list.inspect .idx sidecar for
