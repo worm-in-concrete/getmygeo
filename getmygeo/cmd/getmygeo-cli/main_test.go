@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"getmygeo/internal/converters/dat"
+	"getmygeo/internal/sandbox"
 )
 
 func TestConvertAndInspectGeositeAndGeoIP(t *testing.T) {

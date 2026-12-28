@@ -116,9 +116,9 @@ func TestSearchDatAndFormats(t *testing.T) {
 
 	// Encoded dnsmasq search.
 	var dnsBuf bytes.Buffer
-	if _, err := textfmt.EncodeDnsmasq(strings.NewReader("domain:youtube.com\nfull:chat.openai.com\n"), &dnsBuf, textfmt.DnsmasqTarget{
-		Kind:  textfmt.DnsmasqServer,
-		Value: "127.0.0.1#5353",
+	if _, err := textfmt.EncodeDnsmasq(strings.NewReader("domain:youtube.com\nfull:chat.openai.com\n"), &dnsBuf, textfmt.DnsmasqOptions{
+		Directive: "server",
+		Target:    "127.0.0.1#5353",
 	}); err != nil {
 		t.Fatal(err)
 	}
