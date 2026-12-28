@@ -1,12 +1,13 @@
 name: Release
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'Mark release as prerelease'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -28,6 +29,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET_SHA: ${{ github.sha }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           major="$(tr -d '[:space:]' < VERSION)"
@@ -61,7 +63,13 @@ jobs:
 
           next_tag="v${major}.$((max_minor + 1))"
           echo "Publishing ${next_tag} at ${TARGET_SHA}"
-          gh release create "$next_tag" \
-            --target "$TARGET_SHA" \
-            --title "$next_tag" \
+          args=(
+            release create "$next_tag"
+            --target "$TARGET_SHA"
+            --title "$next_tag"
             --generate-notes
+          )
+          if [ "${PRERELEASE:-false}" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
