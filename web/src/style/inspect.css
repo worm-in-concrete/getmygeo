@@ -28,11 +28,14 @@
     display: grid;
     grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
     gap: var(--gmg-gap-lg);
-    align-items: start;
+    align-items: stretch;
 }
 
 .gmg-inspect__main {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
+    min-height: 360px;
     overflow: hidden;
 }
 
@@ -80,6 +83,8 @@
 }
 
 .gmg-inspect__table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-x: auto;
     max-height: 62vh;
     overflow-y: auto;
@@ -275,12 +280,16 @@
 /* ─── Правая панель (Selection Builder / Rule Preview) ─────── */
 
 .gmg-inspect-side {
-    position: sticky;
-    top: 16px;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    height: 0;
+    min-height: 100%;
     overflow: hidden;
 }
 
 .gmg-inspect-side__tabs {
+    flex: 0 0 auto;
     display: grid;
     grid-template-columns: 1fr 1fr;
     border-bottom: 1px solid var(--border-color, #333);
@@ -308,10 +317,13 @@
 }
 
 .gmg-inspect-side__body {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: var(--gmg-gap-md);
     padding: var(--gmg-gap-md) var(--gmg-gap-lg) var(--gmg-gap-lg);
+    overflow-y: auto;
 }
 
 .gmg-inspect-side__empty {
@@ -403,6 +415,8 @@
 
 .gmg-inspect-side__out {
     width: 100%;
+    flex: 1 1 auto;
+    min-height: 110px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 12px;
     resize: vertical;
@@ -436,6 +450,8 @@
 }
 
 .gmg-inspect-preview {
+    flex: 1 1 auto;
+    min-height: 220px;
     margin: 0;
     padding: 10px 12px;
     border: 1px solid var(--border-color, #333);
@@ -444,7 +460,6 @@
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 11px;
     line-height: 1.5;
-    max-height: 360px;
     overflow: auto;
     white-space: pre;
 }
@@ -454,7 +469,22 @@
         grid-template-columns: 1fr;
     }
 
+    .gmg-inspect__main {
+        min-height: 0;
+    }
+
     .gmg-inspect-side {
-        position: static;
+        height: auto;
+        min-height: 0;
+        overflow: visible;
+    }
+
+    .gmg-inspect-side__body {
+        overflow-y: visible;
+    }
+
+    .gmg-inspect-preview {
+        flex: none;
+        max-height: 360px;
     }
 }

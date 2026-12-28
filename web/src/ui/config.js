@@ -887,9 +887,20 @@ export function renderPage(opts) {
                 targetFields.push(refs.action.el);
             }
             targetFields.push(refs.debounce.el);
+
+            var bodyChildren = [
+                h('div', { 'class': 'gmg-modal__grid gmg-hook-grid' }, targetFields),
+            ];
             if (hk.type === 'shell') {
-                targetFields.push(refs.command.el);
+                bodyChildren.push(refs.command.el);
             }
+            bodyChildren.push(
+                h('div', { 'class': 'gmg-hook-card__divider' }),
+                h('div', { 'class': 'gmg-modal__grid gmg-hook-scope' }, [
+                    refs.list.el,
+                    refs.group.el,
+                ])
+            );
 
             cardEl = h('div', {
                 'class': 'gmg-hook-card' + (hk.enabled ? '' : ' gmg-hook-card--disabled'),
@@ -915,14 +926,7 @@ export function renderPage(opts) {
                         }, tr('Del')),
                     ]),
                 ]),
-                h('div', { 'class': 'gmg-hook-card__body' }, [
-                    h('div', { 'class': 'gmg-modal__grid gmg-hook-grid' }, targetFields),
-                    h('div', { 'class': 'gmg-hook-card__divider' }),
-                    h('div', { 'class': 'gmg-modal__grid gmg-hook-scope' }, [
-                        refs.list.el,
-                        refs.group.el,
-                    ]),
-                ]),
+                h('div', { 'class': 'gmg-hook-card__body' }, bodyChildren),
             ]);
             hooksListEl.appendChild(cardEl);
         });
