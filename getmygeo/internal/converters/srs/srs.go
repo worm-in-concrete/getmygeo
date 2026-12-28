@@ -55,6 +55,16 @@ type ipRange struct {
 	to   []byte // same length as from
 }
 
+type bucketWriter struct {
+	path   string
+	pw     *io.PipeWriter
+	pr     *io.PipeReader
+	bw     *bufio.Writer
+	done   chan error
+	count  uint64
+	closed bool
+}
+
 // EncodeStream converts canonical plain-text rules from r into a sing-box
 // .srs binary stream written to w using bounded RAM.
 //
