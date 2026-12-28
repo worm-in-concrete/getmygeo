@@ -101,7 +101,6 @@ func EncodeNftablesFromSorted(r io.Reader, w io.Writer, setName string) (canonic
 	return stats, nil
 }
 
-
 func validNftSetName(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false

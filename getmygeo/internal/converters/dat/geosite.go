@@ -521,4 +521,3 @@ func decodeAttribute(data []byte) (string, bool, error) {
 	}
 	return key, val, nil
 }
-
