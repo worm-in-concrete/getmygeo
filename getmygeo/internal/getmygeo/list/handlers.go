@@ -2,6 +2,8 @@ package list
 
 import (
 	"context"
+	"sort"
+	"strings"
 
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
@@ -223,21 +225,91 @@ func (h *Handlers) inspect(
 		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
 	}
 
-	tags, err := h.app.InspectDatTags(p.Name, target, typ)
+	idx, err := h.app.InspectDat(p.Name, target, typ)
 	if err != nil {
 		logging.L.WarnContext(ctx, "list: inspect failed",
 			"list", p.Name, "path", target, "err", err)
 		return wireframe.NewErrorf("inspect %s: %v", target, err)
 	}
 
+	merged := make(map[string]InspectSection, len(idx.Sections))
+	for _, sec := range idx.Sections {
+		tag := strings.ToUpper(sec.Tag)
+		if tag == "" {
+			continue
+		}
+		cur := merged[tag]
+		cur.Tag = tag
+		cur.Count += sec.Count
+		cur.Length += sec.Length
+		merged[tag] = cur
+	}
+	sections := make([]InspectSection, 0, len(merged))
+	for _, sec := range merged {
+		sections = append(sections, sec)
+	}
+	sort.Slice(sections, func(i, j int) bool {
+		return sections[i].Tag < sections[j].Tag
+	})
+	tags := make([]string, len(sections))
+	for i, sec := range sections {
+		tags[i] = sec.Tag
+	}
+
 	logging.L.DebugContext(ctx, "list: inspected",
 		"list", p.Name,
 		"tags", len(tags),
+		"format", idx.Format,
 	)
 
 	return wireframe.NewData(InspectResponse{
-		Name: p.Name,
-		Tags: tags,
+		Name:       p.Name,
+		Format:     idx.Format,
+		SourceSize: idx.SourceSize,
+		Sections:   sections,
+		Tags:       tags,
+	})
+}
+
+func (h *Handlers) inspectTag(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p InspectTagPayload,
+) wireframe.Response {
+	var (
+		target  string
+		outType string
+		typ     string
+	)
+	for _, l := range h.app.Config.Lists() {
+		if l.Name != p.Name {
+			continue
+		}
+		target = l.Target
+		outType = l.OutType
+		typ = l.Type
+		break
+	}
+	if target == "" {
+		return wireframe.NewErrorf("list %q not found", p.Name)
+	}
+	if outType != "" && outType != "dat" {
+		return wireframe.NewErrorf("inspect: output_type %q is not a .dat file", outType)
+	}
+
+	lines, total, truncated, err := h.app.PreviewDatTag(p.Name, target, typ, p.Tag, p.Limit)
+	if err != nil {
+		logging.L.WarnContext(ctx, "list: inspect_tag failed",
+			"list", p.Name, "tag", p.Tag, "err", err)
+		return wireframe.NewErrorf("inspect tag %s: %v", p.Tag, err)
+	}
+
+	return wireframe.NewData(InspectTagResponse{
+		Name:      p.Name,
+		Tag:       strings.ToUpper(strings.TrimSpace(p.Tag)),
+		Total:     total,
+		Lines:     lines,
+		Truncated: truncated,
 	})
 }
 

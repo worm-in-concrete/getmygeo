@@ -20,6 +20,7 @@ import { decode } from '../core/envelope.js';
 import * as log from '../core/log.js';
 import { renderPage as renderListsPage } from '../ui/lists.js';
 import { renderPage as renderConfigPage } from '../ui/config.js';
+import { renderPage as renderInspectPage } from '../ui/inspect.js';
 import { createApp } from '../ui/boot.js';
 import * as validators from '../core/list-validators.js';
 import * as configValidators from '../core/config-validators.js';
@@ -195,6 +196,7 @@ export default function make(rpc, baseclass) {
         ui: {
             renderListsPage: renderListsPage,
             renderConfigPage: renderConfigPage,
+            renderInspectPage: renderInspectPage,
 
             // boot принимает корневой узел и actions — набор
             // колбэков, которые LuCI-view передаёт извне.

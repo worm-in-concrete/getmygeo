@@ -95,10 +95,36 @@ type InspectPayload struct {
 	Name string `json:"name" cli:"positional,required" help:"List name"`
 }
 
+// InspectSection summarizes one unique section tag in a compiled .dat file.
+type InspectSection struct {
+	Tag    string `json:"tag"`
+	Count  int    `json:"count"`
+	Length int64  `json:"length"`
+}
+
 // InspectResponse is the reply for list.inspect.
 type InspectResponse struct {
-	Name string   `json:"name"`
-	Tags []string `json:"tags"`
+	Name       string           `json:"name"`
+	Format     string           `json:"format,omitempty"`
+	SourceSize int64            `json:"source_size,omitempty"`
+	Sections   []InspectSection `json:"sections,omitempty"`
+	Tags       []string         `json:"tags"`
+}
+
+// InspectTagPayload requests a bounded rule preview for one tag inside a .dat list.
+type InspectTagPayload struct {
+	Name  string `json:"name" cli:"positional,required" help:"List name"`
+	Tag   string `json:"tag" cli:"positional,required" help:"Section tag name"`
+	Limit int    `json:"limit,omitempty" cli:"--limit" help:"Maximum rule lines to return (default 200, max 500)"`
+}
+
+// InspectTagResponse returns a bounded preview of rules inside one .dat section.
+type InspectTagResponse struct {
+	Name      string   `json:"name"`
+	Tag       string   `json:"tag"`
+	Total     int      `json:"total"`
+	Lines     []string `json:"lines"`
+	Truncated bool     `json:"truncated"`
 }
 
 // ─── list.update ─────────────────────────────────────────────────────────
