@@ -42,10 +42,10 @@ func TestStandaloneTimeout(t *testing.T) {
 	if got := standaloneTimeout(nil); got != 5*time.Minute {
 		t.Fatalf("nil cfg timeout = %v, want 5m", got)
 	}
-	if got := standaloneTimeout(&uci.Config{Timeout: 600}); got != 630*time.Second {
+	if got := standaloneTimeout(&uci.Config{TimeoutSec: 600}); got != 630*time.Second {
 		t.Fatalf("600s cfg timeout = %v, want 630s", got)
 	}
-	if got := standaloneTimeout(&uci.Config{Timeout: 9999}); got != 15*time.Minute {
+	if got := standaloneTimeout(&uci.Config{TimeoutSec: 9999}); got != 15*time.Minute {
 		t.Fatalf("9999s cfg timeout = %v, want capped 15m", got)
 	}
 }

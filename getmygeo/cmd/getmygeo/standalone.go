@@ -38,8 +38,8 @@ func applyStandaloneFlags() {
 
 func standaloneTimeout(cfg *uci.Config) time.Duration {
 	t := 5 * time.Minute
-	if cfg != nil && cfg.Timeout > 0 {
-		cand := time.Duration(cfg.Timeout)*time.Second + 30*time.Second
+	if cfg != nil && cfg.TimeoutSec > 0 {
+		cand := time.Duration(cfg.TimeoutSec)*time.Second + 30*time.Second
 		if cand > t {
 			t = cand
 		}
