@@ -132,7 +132,7 @@ func TestSearchDatAndFormats(t *testing.T) {
 
 	// Encoded mrs IP search with CIDR containment + truncation.
 	var mrsBuf bytes.Buffer
-	if _, err := mrs.Encode(strings.NewReader("8.8.8.0/24\n1.1.1.0/24\n8.8.9.0/24\n"), &mrsBuf, "ipcidr"); err != nil {
+	if _, err := mrs.Encode(strings.NewReader("8.8.8.0/24\n1.1.1.0/24\n8.8.10.0/24\n"), &mrsBuf, "ipcidr"); err != nil {
 		t.Fatal(err)
 	}
 	ipm, err := NewMatcher("8.8.8.8", "auto")
