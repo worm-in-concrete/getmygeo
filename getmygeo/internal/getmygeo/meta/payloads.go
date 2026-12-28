@@ -16,12 +16,36 @@ type VersionPayload struct{}
 
 // VersionResponse reports build and platform information.
 type VersionResponse struct {
-	Version string `json:"version"`
-	Commit  string `json:"commit"`
-	Date    string `json:"date"`
-	Go      string `json:"go"`
-	OS      string `json:"os"`
-	Arch    string `json:"arch"`
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	Date      string `json:"date"`
+	Go        string `json:"go"`
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	RepoURL   string `json:"repo_url,omitempty"`
+	IssuesURL string `json:"issues_url,omitempty"`
+}
+
+// ─── meta.check_update ───────────────────────────────────────────────────
+
+// CheckUpdatePayload configures the GitHub Releases check.
+type CheckUpdatePayload struct {
+	Force bool `json:"force,omitempty" help:"Bypass the 10-minute in-memory cache"`
+}
+
+// CheckUpdateResponse reports whether a newer release is available.
+type CheckUpdateResponse struct {
+	Current         string `json:"current"`
+	Latest          string `json:"latest,omitempty"`
+	UpdateAvailable bool   `json:"update_available"`
+	IsDev           bool   `json:"is_dev,omitempty"`
+	NoReleases      bool   `json:"no_releases,omitempty"`
+	ReleaseURL      string `json:"release_url,omitempty"`
+	PublishedAt     string `json:"published_at,omitempty"`
+	RepoURL         string `json:"repo_url"`
+	IssuesURL       string `json:"issues_url"`
+	CheckedAt       int64  `json:"checked_at"`
+	Cached          bool   `json:"cached,omitempty"`
 }
 
 // ─── meta.methods ────────────────────────────────────────────────────────

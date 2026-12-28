@@ -21,6 +21,7 @@ import (
 	"flag"
 	"fmt"
 	"log/syslog"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"getmygeo/internal/transports/rpcd"
 	"getmygeo/internal/transports/socket"
 	"getmygeo/internal/uci"
+	"getmygeo/internal/version"
 )
 
 // Build information. Filled at link time via -ldflags.
@@ -149,6 +151,8 @@ func main() {
 		runRPCd()
 	case "check":
 		runCheck()
+	case "check-update":
+		runCheckUpdate()
 	case "version":
 		runVersion()
 	default:
@@ -185,6 +189,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Diagnostics:")
 	fmt.Fprintln(os.Stderr, "  check               diagnose configuration and environment")
+	fmt.Fprintln(os.Stderr, "  check-update        check GitHub Releases for a newer version")
 	fmt.Fprintln(os.Stderr, "  version             print build information")
 }
 
@@ -1358,6 +1363,55 @@ func runVersion() {
 	fmt.Printf("built:   %s\n", buildDate)
 	fmt.Printf("go:      %s %s/%s\n",
 		runtime.Version(), runtime.GOOS, runtime.GOARCH)
+	fmt.Printf("repo:    %s\n", version.RepoURL)
+	fmt.Printf("issues:  %s\n", version.IssuesURL)
+}
+
+func runCheckUpdate() {
+	proxyURL := ""
+	if cfg, err := uci.Load(configPath()); err == nil {
+		proxyURL = strings.TrimSpace(cfg.Proxy)
+	}
+	var (
+		client *http.Client
+		err    error
+	)
+	if proxyURL != "" {
+		client, err = pipeline.NewProxyHTTPClient(proxyURL, version.DefaultTimeout)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "getmygeo: proxy error: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		client = &http.Client{Timeout: version.DefaultTimeout}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	info, err := version.CheckLatest(ctx, client, buildVersion)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "getmygeo: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Printf("current: %s\n", info.Current)
+	switch {
+	case info.NoReleases:
+		fmt.Printf("status:  no releases published yet\n")
+	case info.IsDev:
+		fmt.Printf("latest:  v%s\n", info.Latest)
+		fmt.Printf("status:  dev build\n")
+	case info.UpdateAvailable:
+		fmt.Printf("latest:  v%s\n", info.Latest)
+		fmt.Printf("status:  update available\n")
+	default:
+		fmt.Printf("latest:  v%s\n", info.Latest)
+		fmt.Printf("status:  up to date\n")
+	}
+	if info.ReleaseURL != "" {
+		fmt.Printf("release: %s\n", info.ReleaseURL)
+	}
+	fmt.Printf("issues:  %s\n", info.IssuesURL)
 }
 
 func isUnderAnyRoot(path string, roots []string) bool {

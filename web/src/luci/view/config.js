@@ -240,6 +240,10 @@ return view.extend({
                 return api.call('daemon.ping_proxy', { proxy: proxyUrl });
             },
 
+            onCheckUpdate: function () {
+                return api.call('meta.check_update', { force: true });
+            },
+
             onReset: function () {
                 if (typeof uci.reset === 'function') {
                     uci.reset();
