@@ -28,13 +28,20 @@ on:
           - openwrt-24.10
           - openwrt-25.12
       version:
-        description: 'Package version (without leading v)'
+        description: 'Package version without leading v (empty = latest v* tag)'
         type: string
         required: false
-        default: '0.1.0'
-  push:
-    tags:
-      - 'v*'
+        default: ''
+      publish_release:
+        description: 'Upload built packages and SHA256SUMS to GitHub Releases'
+        type: boolean
+        required: false
+        default: false
+      prerelease:
+        description: 'Mark as pre-release (when creating a new release)'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -48,26 +55,27 @@ jobs:
       targets: ${{ steps.meta.outputs.targets }}
       branches: ${{ steps.meta.outputs.branches }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Resolve version, target architectures, and OpenWrt branches
         id: meta
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
           INPUT_TARGET: ${{ inputs.target }}
           INPUT_BRANCH: ${{ inputs.branch }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
 
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            ver="${INPUT_VERSION:-0.1.0}"
-            selected_target="$INPUT_TARGET"
-            selected_branch="$INPUT_BRANCH"
-          else
-            ver="${REF_NAME#v}"
-            selected_target="all"
-            selected_branch="both"
+          ver="$INPUT_VERSION"
+          if [ -z "$ver" ]; then
+            git fetch --tags --force
+            latest_tag="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            ver="${latest_tag#v}"
+            ver="${ver:-0.1.0}"
           fi
+          ver="${ver#v}"
 
           case "$ver" in
             *[!0-9A-Za-z._-]*|"")
@@ -76,7 +84,7 @@ jobs:
               ;;
           esac
 
-          case "$selected_target" in
+          case "$INPUT_TARGET" in
             aarch64_generic)
               targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""}]'
               ;;
@@ -105,12 +113,12 @@ jobs:
               targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"aarch64_cortex-a53","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"x86_64","goarch":"amd64","goarm":"","gomips":""},{"sdk_arch":"arm_cortex-a9","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"mipsel_24kc","goarch":"mipsle","goarm":"","gomips":"softfloat"},{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
               ;;
             *)
-              echo "Invalid target: $selected_target" >&2
+              echo "Invalid target: $INPUT_TARGET" >&2
               exit 1
               ;;
           esac
 
-          case "$selected_branch" in
+          case "$INPUT_BRANCH" in
             openwrt-24.10)
               branches='[{"format":"ipk","branch":"openwrt-24.10"}]'
               ;;
@@ -121,11 +129,12 @@ jobs:
               branches='[{"format":"ipk","branch":"openwrt-24.10"},{"format":"apk","branch":"openwrt-25.12"}]'
               ;;
             *)
-              echo "Invalid branch: $selected_branch" >&2
+              echo "Invalid branch: $INPUT_BRANCH" >&2
               exit 1
               ;;
           esac
 
+          echo "Resolved version=${ver}, target=${INPUT_TARGET}, branch=${INPUT_BRANCH}"
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
           echo "branches=${branches}" >> "$GITHUB_OUTPUT"
@@ -250,3 +259,76 @@ jobs:
             bin/packages/**/getmygeo/*.apk
             bin/packages/**/getmygeo/Packages*
           if-no-files-found: warn
+
+  publish:
+    name: Publish to GitHub Releases
+    if: inputs.publish_release
+    needs: [prepare, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built package artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: getmygeo-${{ needs.prepare.outputs.version }}-*
+          path: downloaded
+
+      - name: Collect assets and generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          # OpenWrt package filenames do not include the target arch, so append
+          # <sdk_arch> (from <sdk_arch>/getmygeo/<file>) for getmygeo packages.
+          # luci-app-getmygeo is PKGARCH=all, so keep one copy per format.
+          while IFS= read -r -d '' f; do
+            base="$(basename "$f")"
+            ext="${base##*.}"
+            arch="$(basename "$(dirname "$(dirname "$f")")")"
+            case "$base" in
+              luci-app-getmygeo*.ipk|luci-app-getmygeo*.apk)
+                if [ ! -e "release-assets/$base" ]; then
+                  cp -f "$f" "release-assets/$base"
+                fi
+                ;;
+              getmygeo_*.ipk)
+                cp -f "$f" "release-assets/$base"
+                ;;
+              getmygeo-*.apk|getmygeo-*.ipk)
+                stem="${base%.*}"
+                cp -f "$f" "release-assets/${stem}_${arch}.${ext}"
+                ;;
+            esac
+          done < <(find downloaded -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 | sort -z)
+
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "No .ipk or .apk files found to publish." >&2
+            exit 1
+          fi
+
+          (cd release-assets && sha256sum -- * > SHA256SUMS)
+          ls -lh release-assets
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          PKG_VER: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          tag="v${PKG_VER}"
+
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; uploading assets with --clobber"
+            gh release upload "$tag" release-assets/* --repo "$REPO" --clobber
+          else
+            args=(--repo "$REPO" --target "$TARGET_SHA" --title "$tag" --generate-notes)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            echo "Creating release ${tag} (prerelease=${IS_PRERELEASE})"
+            gh release create "$tag" release-assets/* "${args[@]}"
+          fi
