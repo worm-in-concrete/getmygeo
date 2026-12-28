@@ -81,6 +81,16 @@ var (
 		"max .old size in KiB; oldest data is discarded (0 disables .old)")
 	flagNoDropPrivs = flag.Bool("no-drop-privs", false,
 		"run daemon in-process without dropping privileges to daemon_user")
+	flagNoSockets = flag.Bool("no-sockets", false,
+		"do not bind admin or rpcd UNIX sockets")
+	flagNoScheduler = flag.Bool("no-scheduler", false,
+		"disable automatic update scheduler and update-on-boot")
+	flagNoHooks = flag.Bool("no-hooks", false,
+		"do not load or execute post-update hooks")
+	flagNoState = flag.Bool("no-state", false,
+		"do not load or persist state.json")
+	flagStandalone = flag.Bool("standalone", false,
+		"pure CLI mode: enables --no-drop-privs --no-sockets --no-scheduler --no-hooks --no-state")
 	flagUser = flag.String("user", "",
 		"unprivileged user for child daemon (overrides UCI daemon_user)")
 	flagBrokerChild = flag.Bool("broker-child", false,
@@ -108,6 +118,7 @@ func main() {
 			flagClearExplicit = true
 		}
 	})
+	applyStandaloneFlags()
 
 	// Apply a fallback timezone from the OpenWRT configuration
 	// before any code touches time.Now. Go reads TZ from the
@@ -171,7 +182,9 @@ func usage() {
 	fmt.Fprintln(os.Stderr,
 		"                 [-logfile path|-|stderr] [-clear=true|false] [-log-max-kb N] [-log-old-max-kb N]")
 	fmt.Fprintln(os.Stderr,
-		"                 [--no-drop-privs] [--user name] <command> [args]")
+		"                 [--no-drop-privs] [--no-sockets] [--no-scheduler] [--no-hooks] [--no-state]")
+	fmt.Fprintln(os.Stderr,
+		"                 [--standalone] [--user name] <command> [args]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Daemon:")
 	fmt.Fprintln(os.Stderr, "  daemon              run the daemon in the foreground")
@@ -484,26 +497,34 @@ func runDaemon() {
 		defer rpcdLn.Close()
 	} else {
 		logging.L.Warn("daemon running without privilege separation (--no-drop-privs)")
-		runner := broker.NewHookRunner(broker.HookRunnerOptions{})
-		runner.SetHooks(cfg.Hooks)
-		hookTrigger = runner
-		reloadHooks = func(c *uci.Config) {
-			runner.SetHooks(c.Hooks)
-		}
-		closeHooks = func(c context.Context) {
-			if err := runner.Close(c); err != nil {
-				logging.L.Warn("hooks: drain failed", "err", err)
+		if !*flagNoHooks {
+			runner := broker.NewHookRunner(broker.HookRunnerOptions{})
+			runner.SetHooks(cfg.Hooks)
+			hookTrigger = runner
+			reloadHooks = func(c *uci.Config) {
+				runner.SetHooks(c.Hooks)
 			}
+			closeHooks = func(c context.Context) {
+				if err := runner.Close(c); err != nil {
+					logging.L.Warn("hooks: drain failed", "err", err)
+				}
+			}
+		} else {
+			logging.L.Info("post-update hooks disabled (--no-hooks)")
 		}
 
-		var err error
-		adminLn, rpcdLn, err = openDualListeners(false)
-		if err != nil {
-			logging.L.Error("fatal: cannot open sockets", "err", err)
-			os.Exit(1)
+		if !*flagNoSockets {
+			var err error
+			adminLn, rpcdLn, err = openDualListeners(false)
+			if err != nil {
+				logging.L.Error("fatal: cannot open sockets", "err", err)
+				os.Exit(1)
+			}
+			defer adminLn.Close()
+			defer rpcdLn.Close()
+		} else {
+			logging.L.Info("UNIX sockets disabled (--no-sockets)")
 		}
-		defer adminLn.Close()
-		defer rpcdLn.Close()
 	}
 
 	// Build the initial environment before anything else touches
@@ -516,16 +537,27 @@ func runDaemon() {
 
 	ring := store.New[audit.Entry]()
 
-	metaStore := state.New(stateFilePath(cfg))
-	if err := metaStore.Load(env.Sandbox); err != nil {
-		logging.L.Warn("state: initial load failed, starting empty",
-			"path", metaStore.Path(), "err", err)
+	var metaStore *state.Store
+	if !*flagNoState {
+		metaStore = state.New(stateFilePath(cfg))
+		if err := metaStore.Load(env.Sandbox); err != nil {
+			logging.L.Warn("state: initial load failed, starting empty",
+				"path", metaStore.Path(), "err", err)
+		}
+	} else {
+		logging.L.Info("persistent state disabled (--no-state)")
 	}
 
 	orchestrator := orch.New(ctx, ring, env, 2)
-	orchestrator.SetMetaStore(metaStore)
+	if metaStore != nil {
+		orchestrator.SetMetaStore(metaStore)
+	}
 	orchestrator.SetHookTrigger(hookTrigger)
-	orchestrator.StartScheduler()
+	if !*flagNoScheduler {
+		orchestrator.StartScheduler()
+	} else {
+		logging.L.Info("scheduler disabled (--no-scheduler)")
+	}
 
 	state := newAppState(configPath(), cfg)
 	state.SetOrch(orchestrator)
@@ -573,26 +605,30 @@ func runDaemon() {
 		"modules", a.Modules(),
 	)
 
-	adminSrv := socket.NewServer(adminLn, socket.ServerOptions{
-		Transport: wireframe.Transport("socket"),
-	})
-	rpcdSrv := socket.NewServer(rpcdLn, socket.ServerOptions{
-		Transport: wireframe.Transport("rpcd"),
-	})
-
-	errCh := make(chan error, 2)
-	go func() {
-		errCh <- adminSrv.Serve(ctx, pnl)
-	}()
-	go func() {
-		errCh <- rpcdSrv.Serve(ctx, pnl)
-	}()
-
 	var serveErr error
-	for i := 0; i < 2; i++ {
-		if err := <-errCh; err != nil && serveErr == nil {
-			serveErr = err
-			stop()
+	if *flagNoSockets {
+		<-ctx.Done()
+	} else {
+		adminSrv := socket.NewServer(adminLn, socket.ServerOptions{
+			Transport: wireframe.Transport("socket"),
+		})
+		rpcdSrv := socket.NewServer(rpcdLn, socket.ServerOptions{
+			Transport: wireframe.Transport("rpcd"),
+		})
+
+		errCh := make(chan error, 2)
+		go func() {
+			errCh <- adminSrv.Serve(ctx, pnl)
+		}()
+		go func() {
+			errCh <- rpcdSrv.Serve(ctx, pnl)
+		}()
+
+		for i := 0; i < 2; i++ {
+			if err := <-errCh; err != nil && serveErr == nil {
+				serveErr = err
+				stop()
+			}
 		}
 	}
 	if serveErr != nil {
@@ -975,6 +1011,9 @@ func pickFormat(cfg *uci.Config) logging.Format {
 // Exit codes come from the registry; see Registry.Run for the
 // full list.
 func runCall(args []string) {
+	if *flagStandalone {
+		os.Exit(runStandaloneCall(args))
+	}
 	registry := buildCLIRegistry()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
