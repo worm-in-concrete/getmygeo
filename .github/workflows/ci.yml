@@ -50,11 +50,15 @@ jobs:
         run: go test -race -v ./...
 
       - name: Build host (linux/amd64)
-        run: CGO_ENABLED=0 go build -o /tmp/getmygeo-amd64 ./cmd/getmygeo
+        run: |
+          CGO_ENABLED=0 go build -o /tmp/getmygeo-amd64 ./cmd/getmygeo
+          CGO_ENABLED=0 go build -o /tmp/getmygeo-cli-amd64 ./cmd/getmygeo-cli
 
       - name: Cross-compile (linux/arm64)
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/getmygeo-arm64 ./cmd/getmygeo
+        run: |
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/getmygeo-arm64 ./cmd/getmygeo
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/getmygeo-cli-arm64 ./cmd/getmygeo-cli
 
   web:
     name: Web (test / build)
