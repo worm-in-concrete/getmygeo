@@ -203,6 +203,167 @@ function makePathListEditor(opts) {
     return { el: el, errEl: errEl };
 }
 
+function normalizeTokenList(arr) {
+    var seen = Object.create(null);
+    var out = [];
+    (Array.isArray(arr) ? arr : []).forEach(function (raw) {
+        var t = String(raw || '').trim();
+        if (!t || seen[t]) return;
+        seen[t] = true;
+        out.push(t);
+    });
+    return out;
+}
+
+function makeScopePicker(opts) {
+    var errEl = h('div', { 'class': 'gmg-field__error' });
+    var selected = normalizeTokenList(opts.value);
+    var available = normalizeTokenList(opts.available);
+    var selectedEl = h('div', { 'class': 'gmg-scope-picker__selected' });
+    var poolEl = h('div', { 'class': 'gmg-scope-picker__pool' });
+    var allBtn;
+    var clearBtn;
+
+    var customInput = h('input', {
+        'type': 'text',
+        'class': 'cbi-input-text gmg-input gmg-scope-picker__input',
+        'placeholder': opts.placeholder || tr('Add custom...'),
+        'onkeydown': function (ev) {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                addCustom();
+            }
+        },
+    });
+
+    function commit(next) {
+        selected = normalizeTokenList(next);
+        if (opts.onChange) opts.onChange(selected.slice());
+        render();
+    }
+
+    function addToken(tok) {
+        var t = String(tok || '').trim();
+        if (!t) return;
+        if (t === '*') {
+            commit(['*']);
+            return;
+        }
+        var next = selected.filter(function (x) { return x !== '*'; });
+        if (next.indexOf(t) < 0) next.push(t);
+        commit(next);
+    }
+
+    function removeToken(tok) {
+        commit(selected.filter(function (x) { return x !== tok; }));
+    }
+
+    function addCustom() {
+        var tokens = parseTokenList(customInput.value);
+        if (tokens.length === 0) return;
+        customInput.value = '';
+        if (tokens.indexOf('*') >= 0) {
+            commit(['*']);
+            return;
+        }
+        var next = selected.filter(function (x) { return x !== '*'; });
+        tokens.forEach(function (t) {
+            if (next.indexOf(t) < 0) next.push(t);
+        });
+        commit(next);
+    }
+
+    allBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-scope-picker__ctrl',
+        'onclick': function () {
+            if (selected.length === 1 && selected[0] === '*') {
+                commit([]);
+            } else {
+                commit(['*']);
+            }
+        },
+    }, tr('All (*)'));
+
+    clearBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-scope-picker__ctrl',
+        'onclick': function () { commit([]); },
+    }, tr('Clear'));
+
+    var addBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-scope-picker__add-btn',
+        'title': tr('Add'),
+        'onclick': addCustom,
+    }, '+');
+
+    function render() {
+        var isAll = selected.indexOf('*') >= 0;
+        allBtn.className = 'cbi-button gmg-btn gmg-scope-picker__ctrl' + (isAll ? ' gmg-scope-picker__ctrl--active' : '');
+        clearBtn.style.display = selected.length > 0 ? '' : 'none';
+
+        while (selectedEl.firstChild) selectedEl.removeChild(selectedEl.firstChild);
+        if (selected.length === 0) {
+            selectedEl.appendChild(h('span', { 'class': 'gmg-scope-picker__empty' }, opts.emptyText || tr('None selected')));
+        } else {
+            selected.forEach(function (tok) {
+                var label = tok === '*' ? tr('* (all)') : tok;
+                var chip = h('span', {
+                    'class': 'gmg-scope-chip gmg-scope-chip--selected' + (tok === '*' ? ' gmg-scope-chip--all' : ''),
+                }, [
+                    h('span', { 'class': 'gmg-scope-chip__text' }, label),
+                    h('button', {
+                        'type': 'button',
+                        'class': 'gmg-scope-chip__del',
+                        'title': tr('Remove'),
+                        'aria-label': tr('Remove') + ' ' + tok,
+                        'onclick': function () { removeToken(tok); },
+                    }, '×'),
+                ]);
+                selectedEl.appendChild(chip);
+            });
+        }
+
+        while (poolEl.firstChild) poolEl.removeChild(poolEl.firstChild);
+        var selSet = Object.create(null);
+        selected.forEach(function (t) { selSet[t] = true; });
+        var remaining = available.filter(function (t) { return !selSet[t]; });
+        if (available.length > 0 && remaining.length > 0) {
+            poolEl.style.display = '';
+            remaining.forEach(function (tok) {
+                poolEl.appendChild(h('button', {
+                    'type': 'button',
+                    'class': 'gmg-scope-chip gmg-scope-chip--avail',
+                    'title': tr('Click to select'),
+                    'onclick': function () { addToken(tok); },
+                }, [
+                    h('span', { 'class': 'gmg-scope-chip__plus' }, '+'),
+                    h('span', { 'class': 'gmg-scope-chip__text' }, tok),
+                ]));
+            });
+        } else {
+            poolEl.style.display = 'none';
+        }
+    }
+
+    render();
+
+    var el = h('div', { 'class': 'gmg-field gmg-scope-picker' }, [
+        h('div', { 'class': 'gmg-scope-picker__head' }, [
+            h('label', { 'class': 'gmg-field__label' }, opts.label),
+            h('div', { 'class': 'gmg-scope-picker__ctrls' }, [allBtn, clearBtn]),
+        ]),
+        selectedEl,
+        poolEl,
+        h('div', { 'class': 'gmg-scope-picker__add' }, [customInput, addBtn]),
+        opts.help ? h('div', { 'class': 'gmg-field__help' }, opts.help) : null,
+        errEl,
+    ]);
+
+    return { el: el, input: customInput, errEl: errEl };
+}
+
 function setFieldError(errEl, msg) {
     if (!errEl) return;
     errEl.textContent = msg || '';
@@ -211,6 +372,8 @@ function setFieldError(errEl, msg) {
 export function renderPage(opts) {
     var o = opts || {};
     var state = cloneState(o);
+    var availableLists = normalizeTokenList(o.availableLists);
+    var availableGroups = normalizeTokenList(o.availableGroups);
     var busy = false;
 
     var statusEl = h('div', { 'class': 'gmg-config__status', 'style': 'display:none;' });
@@ -682,19 +845,27 @@ export function renderPage(opts) {
                 value: hk.debounce,
                 onInput: function (v) { hk.debounce = v; },
             });
-            refs.list = makeTextField({
+            refs.list = makeScopePicker({
                 label: tr('Lists'),
-                value: hk.list.join(', '),
-                placeholder: 'discord, ru',
-                help: tr('Comma-separated, * for all'),
-                onInput: function (v) { hk.list = parseTokenList(v); },
+                value: hk.list,
+                available: availableLists,
+                placeholder: tr('Add list name or *'),
+                emptyText: tr('No lists selected'),
+                help: availableLists.length > 0
+                    ? tr('Click a list below to add it, or use All (*).')
+                    : tr('Type list names or click All (*).'),
+                onChange: function (next) { hk.list = next; },
             });
-            refs.group = makeTextField({
+            refs.group = makeScopePicker({
                 label: tr('Groups'),
-                value: hk.group.join(', '),
-                placeholder: 'vpn',
-                help: tr('Comma-separated, * for all'),
-                onInput: function (v) { hk.group = parseTokenList(v); },
+                value: hk.group,
+                available: availableGroups,
+                placeholder: tr('Add group name or *'),
+                emptyText: tr('No groups selected'),
+                help: availableGroups.length > 0
+                    ? tr('Click a group below to add it, or use All (*).')
+                    : tr('Type group names or click All (*).'),
+                onChange: function (next) { hk.group = next; },
             });
 
             hookRefList.push(refs);
