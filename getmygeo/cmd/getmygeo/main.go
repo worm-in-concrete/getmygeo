@@ -461,7 +461,7 @@ func runDaemon() {
 			os.Exit(1)
 		}
 		defer brokerClient.Close()
-		hookTrigger = brokerClient
+		hookTrigger = brokerHookBridge{client: brokerClient}
 		reloadHooks = func(_ *uci.Config) {
 			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -487,7 +487,7 @@ func runDaemon() {
 		logging.L.Warn("daemon running without privilege separation (--no-drop-privs)")
 		runner := broker.NewHookRunner(broker.HookRunnerOptions{})
 		runner.SetHooks(cfg.Hooks)
-		hookTrigger = runner
+		hookTrigger = localHookBridge{runner: runner}
 		reloadHooks = func(c *uci.Config) {
 			runner.SetHooks(c.Hooks)
 		}
@@ -1318,6 +1318,38 @@ func probeReadable(dir string) error {
 // ─────────────────────────────────────────────────────────────────────────
 //  version
 // ─────────────────────────────────────────────────────────────────────────
+
+type brokerHookBridge struct {
+	client *broker.ChildClient
+}
+
+func (b brokerHookBridge) TriggerHook(ctx context.Context, listName, groupName string, changed bool) error {
+	return b.client.TriggerHook(ctx, listName, groupName, changed)
+}
+
+func (b brokerHookBridge) SyncActiveRuns(ctx context.Context, runs []orch.ActiveRun) error {
+	active := make([]broker.ActiveRun, len(runs))
+	for i, r := range runs {
+		active[i] = broker.ActiveRun{List: r.List, Group: r.Group}
+	}
+	return b.client.SyncActive(ctx, active)
+}
+
+type localHookBridge struct {
+	runner *broker.HookRunner
+}
+
+func (l localHookBridge) TriggerHook(ctx context.Context, listName, groupName string, changed bool) error {
+	return l.runner.TriggerHook(ctx, listName, groupName, changed)
+}
+
+func (l localHookBridge) SyncActiveRuns(_ context.Context, runs []orch.ActiveRun) error {
+	active := make([]broker.ActiveRun, len(runs))
+	for i, r := range runs {
+		active[i] = broker.ActiveRun{List: r.List, Group: r.Group}
+	}
+	return l.runner.SyncActive(active)
+}
 
 // runVersion prints build information.
 func runVersion() {
