@@ -87,33 +87,8 @@ func TestDnsmasqRoundTripAndValidation(t *testing.T) {
 	}
 }
 
-func TestNftablesRoundTrip(t *testing.T) {
-	input := "10.0.0.0/24\n10.0.1.0/24\n2001:db8::/32\nexample.com\n"
-	var out bytes.Buffer
-	st, err := EncodeNftables(strings.NewReader(input), &out, "vpn_ips")
-	if err != nil {
-		t.Fatalf("EncodeNftables: %v", err)
-	}
-	if st.CIDRs != 2 || st.Total != 2 {
-		t.Fatalf("unexpected stats: %+v", st)
-	}
-	if !strings.Contains(out.String(), "set vpn_ips_v4") || !strings.Contains(out.String(), "10.0.0.0/23") {
-		t.Fatalf("unexpected nftables output:\n%s", out.String())
-	}
-
-	var decoded bytes.Buffer
-	dst, err := DecodeNftables(&out, &decoded)
-	if err != nil {
-		t.Fatalf("DecodeNftables: %v", err)
-	}
-	if dst.CIDRs != 2 {
-		t.Fatalf("decoded stats = %+v", dst)
-	}
-	if decoded.String() != "cidr:10.0.0.0/23\ncidr:2001:db8::/32\n" {
-		t.Fatalf("decoded = %q", decoded.String())
-	}
-
-	if _, err := EncodeNftables(strings.NewReader(input), &bytes.Buffer{}, "bad;name"); err == nil {
+func TestNftablesRejectsInvalidSetName(t *testing.T) {
+	if _, err := EncodeNftablesFromSorted(strings.NewReader("cidr:10.0.0.0/24\n"), &bytes.Buffer{}, "bad;name"); err == nil {
 		t.Fatal("expected invalid set name error")
 	}
 }

@@ -19,10 +19,17 @@ func TestEncodeDecodeIPAndKeywordRegex(t *testing.T) {
 		"2001:db8:8000::/33",
 	}, "\n") + "\n"
 
-	var bin bytes.Buffer
-	st, err := Encode(strings.NewReader(input), &bin, 2)
+	dir := t.TempDir()
+	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
 	if err != nil {
-		t.Fatalf("Encode: %v", err)
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer sb.Close()
+
+	var bin bytes.Buffer
+	st, err := EncodeStream(sb, dir, strings.NewReader(input), &bin, 2, nil, 0, 0)
+	if err != nil {
+		t.Fatalf("EncodeStream: %v", err)
 	}
 	if st.Domains != 2 || st.CIDRs != 2 || st.Total != 4 {
 		t.Fatalf("unexpected encode stats: %+v", st)
@@ -73,11 +80,18 @@ func TestEncodeDecodeSuccinctDomainsV1AndV2(t *testing.T) {
 		"cidr:10.0.0.0/24",
 	}, "\n") + "\n"
 
+	dir := t.TempDir()
+	sb, err := sandbox.New(sandbox.Roots{Tmp: []string{dir}})
+	if err != nil {
+		t.Fatalf("sandbox.New: %v", err)
+	}
+	defer sb.Close()
+
 	for _, ver := range []int{1, 2} {
 		var bin bytes.Buffer
-		st, err := Encode(strings.NewReader(input), &bin, ver)
+		st, err := EncodeStream(sb, dir, strings.NewReader(input), &bin, ver, nil, 0, 0)
 		if err != nil {
-			t.Fatalf("Encode v%d: %v", ver, err)
+			t.Fatalf("EncodeStream v%d: %v", ver, err)
 		}
 		if st.Domains != 5 || st.CIDRs != 1 || st.Total != 6 {
 			t.Fatalf("v%d encode stats = %+v", ver, st)

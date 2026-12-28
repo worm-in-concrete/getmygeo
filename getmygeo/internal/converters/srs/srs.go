@@ -24,7 +24,6 @@ import (
 	"io"
 	"net/netip"
 	"path/filepath"
-	"sort"
 
 	"getmygeo/internal/canonical"
 	"getmygeo/internal/sandbox"
@@ -54,134 +53,6 @@ var ErrSuccinctDomainUnsupported = errors.New("srs: domain/full rules require su
 type ipRange struct {
 	from []byte // 4 bytes (IPv4) or 16 bytes (IPv6)
 	to   []byte // same length as from
-}
-
-// Encode converts canonical plain-text rules from r into a sing-box .srs
-// binary stream written to w.
-func Encode(r io.Reader, w io.Writer, version int) (canonical.Stats, error) {
-	if version == 0 {
-		version = DefaultVersion
-	}
-	if version < 1 || version > 3 {
-		return canonical.Stats{}, fmt.Errorf("srs: unsupported version %d (want 1..3)", version)
-	}
-
-	var (
-		fullDomains []string
-		suffixes    []string
-		keywords    []string
-		regexps     []string
-		cidrs       []netip.Prefix
-		stats       canonical.Stats
-	)
-
-	err := canonical.ScanLines(r, func(lineNum int, line string) error {
-		cr, ok, err := canonical.ParseLine(line)
-		if err != nil {
-			return fmt.Errorf("srs line %d: %w", lineNum, err)
-		}
-		if !ok {
-			return nil
-		}
-		switch cr.Kind {
-		case canonical.KindFull:
-			fullDomains = append(fullDomains, cr.Value)
-			stats.Domains++
-		case canonical.KindDomain:
-			suffixes = append(suffixes, cr.Value)
-			stats.Domains++
-		case canonical.KindKeyword:
-			keywords = append(keywords, cr.Value)
-			stats.Domains++
-		case canonical.KindRegexp:
-			regexps = append(regexps, cr.Value)
-			stats.Domains++
-		case canonical.KindCIDR:
-			cidrs = append(cidrs, cr.Prefix.Masked())
-		}
-		return nil
-	})
-	if err != nil {
-		return stats, err
-	}
-
-	var matcher *succinctSet
-	if len(fullDomains) > 0 || len(suffixes) > 0 {
-		matcher, err = buildDomainMatcher(fullDomains, suffixes, version == 1)
-		if err != nil {
-			return stats, err
-		}
-	}
-
-	agg := canonical.AggregateCIDRs(cidrs)
-	stats.CIDRs = len(agg)
-	stats.Total = stats.Domains + stats.CIDRs
-	ranges := prefixesToRanges(agg)
-
-	if _, err := w.Write([]byte{magicBytes[0], magicBytes[1], magicBytes[2], byte(version)}); err != nil {
-		return stats, fmt.Errorf("srs: write header: %w", err)
-	}
-
-	zw, err := zlib.NewWriterLevel(w, zlib.BestCompression)
-	if err != nil {
-		return stats, fmt.Errorf("srs: zlib init: %w", err)
-	}
-	bw := bufio.NewWriterSize(zw, 32*1024)
-
-	if stats.Total == 0 {
-		if err := writeBufUvarint(bw, 0); err != nil {
-			_ = zw.Close()
-			return stats, err
-		}
-	} else {
-		if err := writeBufUvarint(bw, 1); err != nil {
-			_ = zw.Close()
-			return stats, err
-		}
-		if err := bw.WriteByte(ruleTypeDefault); err != nil {
-			_ = zw.Close()
-			return stats, err
-		}
-		if matcher != nil {
-			if err := bw.WriteByte(ruleItemDomain); err != nil {
-				_ = zw.Close()
-				return stats, err
-			}
-			if err := matcher.writeTo(bw); err != nil {
-				_ = zw.Close()
-				return stats, err
-			}
-		}
-
-		var tail bytes.Buffer
-		if len(keywords) > 0 {
-			tail.WriteByte(ruleItemDomainKeyword)
-			writeStringSlice(&tail, keywords)
-		}
-		if len(regexps) > 0 {
-			tail.WriteByte(ruleItemDomainRegex)
-			writeStringSlice(&tail, regexps)
-		}
-		if len(ranges) > 0 {
-			tail.WriteByte(ruleItemIPCIDR)
-			writeIPSet(&tail, ranges)
-		}
-		tail.WriteByte(ruleItemFinal)
-		tail.WriteByte(0) // invert = false
-		if _, err := bw.Write(tail.Bytes()); err != nil {
-			_ = zw.Close()
-			return stats, fmt.Errorf("srs: zlib write: %w", err)
-		}
-	}
-
-	if err := bw.Flush(); err != nil {
-		_ = zw.Close()
-		return stats, fmt.Errorf("srs: buffer flush: %w", err)
-	}
-	if err := zw.Close(); err != nil {
-		return stats, fmt.Errorf("srs: zlib close: %w", err)
-	}
-	return stats, nil
 }
 
 type bucketWriter struct {
@@ -732,17 +603,6 @@ func Decode(r io.Reader, w io.Writer) (int, canonical.Stats, error) {
 	return version, stats, nil
 }
 
-func writeIPSet(buf *bytes.Buffer, ranges []ipRange) {
-	buf.WriteByte(ipSetVersion)
-	var cnt [8]byte
-	binary.BigEndian.PutUint64(cnt[:], uint64(len(ranges)))
-	buf.Write(cnt[:])
-	for _, rg := range ranges {
-		writeBytes(buf, rg.from)
-		writeBytes(buf, rg.to)
-	}
-}
-
 func streamReadIPSet(br *bufio.Reader, bw *bufio.Writer, stats *canonical.Stats) error {
 	ver, err := br.ReadByte()
 	if err != nil {
@@ -780,22 +640,11 @@ func streamReadIPSet(br *bufio.Reader, bw *bufio.Writer, stats *canonical.Stats)
 	return nil
 }
 
-func writeUvarint(buf *bytes.Buffer, v uint64) {
-	var tmp [binary.MaxVarintLen64]byte
-	n := binary.PutUvarint(tmp[:], v)
-	buf.Write(tmp[:n])
-}
-
 func writeBufUvarint(bw *bufio.Writer, v uint64) error {
 	var tmp [binary.MaxVarintLen64]byte
 	n := binary.PutUvarint(tmp[:], v)
 	_, err := bw.Write(tmp[:n])
 	return err
-}
-
-func writeBytes(buf *bytes.Buffer, b []byte) {
-	writeUvarint(buf, uint64(len(b)))
-	buf.Write(b)
 }
 
 func writeBufBytes(bw *bufio.Writer, b []byte) error {
@@ -819,14 +668,6 @@ func readBytes(br *bufio.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
-}
-
-func writeStringSlice(buf *bytes.Buffer, vals []string) {
-	writeUvarint(buf, uint64(len(vals)))
-	for _, s := range vals {
-		writeUvarint(buf, uint64(len(s)))
-		buf.WriteString(s)
-	}
 }
 
 func streamReadStringSlice(br *bufio.Reader, bw *bufio.Writer, prefix string, stats *canonical.Stats) error {
@@ -855,41 +696,6 @@ func streamReadStringSlice(br *bufio.Reader, bw *bufio.Writer, prefix string, st
 		stats.Total++
 	}
 	return nil
-}
-
-func prefixesToRanges(prefixes []netip.Prefix) []ipRange {
-	if len(prefixes) == 0 {
-		return nil
-	}
-	ranges := make([]ipRange, 0, len(prefixes))
-	for _, p := range prefixes {
-		m := p.Masked()
-		from := append([]byte(nil), m.Addr().AsSlice()...)
-		to := lastAddrBytes(m)
-		ranges = append(ranges, ipRange{from: from, to: to})
-	}
-	sort.Slice(ranges, func(i, j int) bool {
-		if len(ranges[i].from) != len(ranges[j].from) {
-			return len(ranges[i].from) < len(ranges[j].from)
-		}
-		return bytes.Compare(ranges[i].from, ranges[j].from) < 0
-	})
-
-	// Coalesce adjacent or overlapping ranges of the same address family.
-	out := make([]ipRange, 0, len(ranges))
-	for _, cur := range ranges {
-		if len(out) > 0 && len(out[len(out)-1].to) == len(cur.from) {
-			prev := &out[len(out)-1]
-			if bytes.Compare(cur.from, nextBytes(prev.to)) <= 0 {
-				if bytes.Compare(cur.to, prev.to) > 0 {
-					prev.to = cur.to
-				}
-				continue
-			}
-		}
-		out = append(out, cur)
-	}
-	return out
 }
 
 func lastAddrBytes(p netip.Prefix) []byte {

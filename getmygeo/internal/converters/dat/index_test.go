@@ -5,10 +5,34 @@ import (
 	"net"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strings"
 	"testing"
 
 	"getmygeo/internal/sandbox"
 )
+
+func encodeGeoIPFixture(sections map[string][]CIDR) []byte {
+	codes := make([]string, 0, len(sections))
+	for c := range sections {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+
+	var list buf
+	for _, code := range codes {
+		var entry buf
+		entry.stringField(1, strings.ToUpper(code))
+		for _, c := range sections[code] {
+			var cb buf
+			cb.bytesField(1, c.IP)
+			cb.varintField(2, uint64(c.Prefix))
+			entry.message(2, cb)
+		}
+		list.message(1, entry)
+	}
+	return list
+}
 
 func TestBuildIndexAndExtractGeoIPStream(t *testing.T) {
 	dir := t.TempDir()
@@ -18,7 +42,7 @@ func TestBuildIndexAndExtractGeoIPStream(t *testing.T) {
 	}
 	defer sb.Close()
 
-	sections := GeoIPSections{
+	sections := map[string][]CIDR{
 		"CN": {
 			{IP: net.ParseIP("1.0.1.0").To4(), Prefix: 24},
 			{IP: net.ParseIP("2400:3200::").To16(), Prefix: 32},
@@ -30,17 +54,10 @@ func TestBuildIndexAndExtractGeoIPStream(t *testing.T) {
 	}
 
 	datPath := filepath.Join(dir, "geoip.dat")
-	if err := EncodeGeoIPFile(sections, datPath, sb); err != nil {
-		t.Fatalf("EncodeGeoIPFile: %v", err)
+	if err := sb.WriteFile(sandbox.Tmp, datPath, encodeGeoIPFixture(sections)); err != nil {
+		t.Fatalf("WriteFile geoip.dat: %v", err)
 	}
-	refPath := filepath.Join(dir, "ru.txt")
-	if err := WriteGeoIPPlain(sections, refPath, "ru", sb); err != nil {
-		t.Fatalf("WriteGeoIPPlain: %v", err)
-	}
-	want, err := sb.ReadFile(sandbox.Tmp, refPath)
-	if err != nil {
-		t.Fatalf("ReadFile ref: %v", err)
-	}
+	want := "5.45.205.0/24\n2a02:6b8::/32\n"
 
 	info, err := sb.Stat(sandbox.Tmp, datPath)
 	if err != nil {
@@ -60,19 +77,19 @@ func TestBuildIndexAndExtractGeoIPStream(t *testing.T) {
 		t.Fatalf("Tags = %v, want [CN RU]", gotTags)
 	}
 
-	var buf bytes.Buffer
-	n, err := ExtractGeoIPPlainStream(rs, idx, "ru", &buf)
+	var got bytes.Buffer
+	n, err := ExtractGeoIPPlainStream(rs, idx, "ru", &got)
 	if err != nil {
 		t.Fatalf("ExtractGeoIPPlainStream: %v", err)
 	}
 	if n != 2 {
 		t.Fatalf("count = %d, want 2", n)
 	}
-	if !bytes.Equal(buf.Bytes(), want) {
-		t.Fatalf("stream mismatch:\ngot:\n%s\nwant:\n%s", buf.String(), string(want))
+	if got.String() != want {
+		t.Fatalf("stream mismatch:\ngot:\n%s\nwant:\n%s", got.String(), want)
 	}
 
-	if _, err := ExtractGeoIPPlainStream(rs, idx, "missing", &buf); err == nil {
+	if _, err := ExtractGeoIPPlainStream(rs, idx, "missing", &got); err == nil {
 		t.Fatal("expected error for missing tag")
 	}
 }
@@ -101,24 +118,18 @@ func TestBuildIndexAndExtractGeositeStream(t *testing.T) {
 	if err := EncodeGeositeFile(sections, datPath, sb); err != nil {
 		t.Fatalf("EncodeGeositeFile: %v", err)
 	}
-
-	plainRefPath := filepath.Join(dir, "ru_plain.txt")
-	if err := WriteGeositePlain(sections, plainRefPath, "RU", sb); err != nil {
-		t.Fatalf("WriteGeositePlain: %v", err)
-	}
-	wantPlain, err := sb.ReadFile(sandbox.Tmp, plainRefPath)
-	if err != nil {
-		t.Fatalf("ReadFile plain ref: %v", err)
-	}
-
-	canonRefPath := filepath.Join(dir, "ru_canon.txt")
-	if err := WriteGeositeCanonical(sections, canonRefPath, "RU", sb); err != nil {
-		t.Fatalf("WriteGeositeCanonical: %v", err)
-	}
-	wantCanon, err := sb.ReadFile(sandbox.Tmp, canonRefPath)
-	if err != nil {
-		t.Fatalf("ReadFile canon ref: %v", err)
-	}
+	wantPlain := strings.Join([]string{
+		"keyword:yandex",
+		`regexp:^api\..+\.ru$`,
+		"example.ru",
+		"full:www.example.ru",
+	}, "\n") + "\n"
+	wantCanon := strings.Join([]string{
+		"keyword:yandex @ru",
+		`regexp:^api\..+\.ru$ @alpha @beta`,
+		"domain:example.ru",
+		"full:www.example.ru @strict",
+	}, "\n") + "\n"
 
 	info, err := sb.Stat(sandbox.Tmp, datPath)
 	if err != nil {
@@ -143,8 +154,8 @@ func TestBuildIndexAndExtractGeositeStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractGeositeStream(plain): %v", err)
 	}
-	if n != 4 || !bytes.Equal(plainOut.Bytes(), wantPlain) {
-		t.Fatalf("plain mismatch (n=%d):\ngot:\n%s\nwant:\n%s", n, plainOut.String(), string(wantPlain))
+	if n != 4 || plainOut.String() != wantPlain {
+		t.Fatalf("plain mismatch (n=%d):\ngot:\n%s\nwant:\n%s", n, plainOut.String(), wantPlain)
 	}
 
 	var canonOut bytes.Buffer
@@ -152,8 +163,8 @@ func TestBuildIndexAndExtractGeositeStream(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtractGeositeStream(canonical): %v", err)
 	}
-	if n != 4 || !bytes.Equal(canonOut.Bytes(), wantCanon) {
-		t.Fatalf("canonical mismatch (n=%d):\ngot:\n%s\nwant:\n%s", n, canonOut.String(), string(wantCanon))
+	if n != 4 || canonOut.String() != wantCanon {
+		t.Fatalf("canonical mismatch (n=%d):\ngot:\n%s\nwant:\n%s", n, canonOut.String(), wantCanon)
 	}
 
 	// Sidecar round-trip and invalidation checks.
@@ -179,11 +190,9 @@ func TestBuildIndex_CountryCodeAfterEntries(t *testing.T) {
 	var dom buf
 	dom.enum(1, TypeDomain)
 	dom.stringField(2, "example.org")
-
 	var site buf
 	site.message(2, dom) // field 2 before field 1
 	site.stringField(1, "LATE")
-
 	var list buf
 	list.message(1, site)
 
