@@ -132,14 +132,26 @@ func TestSearchDatAndFormats(t *testing.T) {
 
 	// Encoded mrs IP search with CIDR containment + truncation.
 	var mrsBuf bytes.Buffer
-	if _, err := mrs.Encode(strings.NewReader("8.8.8.0/24\n1.1.1.0/24\n8.8.0.0/16\n"), &mrsBuf, "ipcidr"); err != nil {
+	if _, err := mrs.Encode(strings.NewReader("8.8.8.0/24\n1.1.1.0/24\n8.8.9.0/24\n"), &mrsBuf, "ipcidr"); err != nil {
 		t.Fatal(err)
 	}
 	ipm, err := NewMatcher("8.8.8.8", "auto")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mrsMatches, trunc, err := SearchStream(context.Background(), bytes.NewReader(mrsBuf.Bytes()), "mrs", "ipmrs", "", ipm, 1)
+	mrsIPMatches, ipTrunc, err := SearchStream(context.Background(), bytes.NewReader(mrsBuf.Bytes()), "mrs", "ipmrs", "", ipm, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ipTrunc || len(mrsIPMatches) != 1 {
+		t.Fatalf("expected 1 CIDR match in mrs, got trunc=%v matches=%+v", ipTrunc, mrsIPMatches)
+	}
+
+	subm, err := NewMatcher("8.8.", "substring")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrsMatches, trunc, err := SearchStream(context.Background(), bytes.NewReader(mrsBuf.Bytes()), "mrs", "ipmrs", "", subm, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
