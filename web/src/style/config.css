@@ -314,6 +314,149 @@
 
 .gmg-hook-scope {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+}
+
+.gmg-scope-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.gmg-scope-picker__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gmg-gap-sm);
+}
+
+.gmg-scope-picker__head .gmg-field__label {
+    margin: 0;
+}
+
+.gmg-scope-picker__ctrls {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.gmg-scope-picker__ctrl {
+    padding: 2px 8px;
+    font-size: 11px;
+    line-height: 1.4;
+}
+
+.gmg-scope-picker__ctrl--active.cbi-button {
+    border-color: var(--primary-color, #5a9fd4);
+    color: var(--primary-color, #5a9fd4);
+    background: rgba(90, 159, 212, 0.14);
+}
+
+.gmg-scope-picker__selected {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    min-height: 36px;
+    padding: 6px 8px;
+    border: 1px solid var(--border-color, #333);
+    border-radius: var(--gmg-radius-sm);
+    background: rgba(0, 0, 0, 0.18);
+}
+
+.gmg-scope-picker__empty {
+    font-size: 11px;
+    color: var(--gmg-color-muted);
+    opacity: 0.65;
+    font-style: italic;
+}
+
+.gmg-scope-picker__pool {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    max-height: 108px;
+    overflow-y: auto;
+}
+
+.gmg-scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border-radius: var(--gmg-radius-sm);
+    padding: 2px 6px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11px;
+    line-height: 1.35;
+}
+
+.gmg-scope-chip--selected {
+    border: 1px solid var(--gmg-color-ok-border);
+    background: var(--gmg-color-ok-bg);
+    color: var(--gmg-color-ok-fg);
+    padding-right: 3px;
+}
+
+.gmg-scope-chip--all {
+    border-color: var(--primary-color, #5a9fd4);
+    background: rgba(90, 159, 212, 0.16);
+    color: var(--primary-color, #5a9fd4);
+}
+
+.gmg-scope-chip__del {
+    background: transparent;
+    border: 0;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    padding: 0 2px;
+    opacity: 0.75;
+}
+
+.gmg-scope-chip__del:hover {
+    opacity: 1;
+}
+
+.gmg-scope-chip--avail {
+    border: 1px dashed var(--border-color, #444);
+    background: rgba(255, 255, 255, 0.02);
+    color: var(--text-color, #ddd);
+    cursor: pointer;
+    opacity: 0.85;
+    transition: border-color 0.12s ease, background-color 0.12s ease, opacity 0.12s ease;
+}
+
+.gmg-scope-chip--avail:hover {
+    border-color: var(--primary-color, #5a9fd4);
+    background: rgba(90, 159, 212, 0.1);
+    opacity: 1;
+}
+
+.gmg-scope-chip__plus {
+    color: var(--gmg-color-muted);
+    font-weight: 700;
+}
+
+.gmg-scope-picker__add {
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+}
+
+.gmg-scope-picker__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    padding: 4px 8px;
+}
+
+.gmg-scope-picker__add-btn {
+    flex: 0 0 auto;
+    min-width: 30px;
+    padding: 0 8px;
+    font-size: 14px;
+    line-height: 1;
 }
 
 @media (max-width: 640px) {

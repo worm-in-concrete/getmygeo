@@ -351,7 +351,9 @@ export function renderPage(opts) {
                 ? h('td', { 'class': 'gmg-inspect__num gmg-inspect__muted' }, '—')
                 : h('td', { 'class': 'gmg-inspect__num' }, [
                     h('div', { 'class': 'gmg-inspect__bar-wrap' }, [
-                        h('span', { 'class': 'gmg-inspect__bar', 'style': 'width:' + pct + '%;' }),
+                        h('span', { 'class': 'gmg-inspect__bar-track' }, [
+                            h('span', { 'class': 'gmg-inspect__bar', 'style': 'width:' + pct + '%;' }),
+                        ]),
                         h('span', { 'class': 'gmg-inspect__bar-val' }, fmtNum(sec.count)),
                     ]),
                 ]);
@@ -361,8 +363,10 @@ export function renderPage(opts) {
                 'onclick': function () { toggleTag(sec.tag); },
             }, [
                 h('td', { 'class': 'gmg-inspect__tag-cell' }, [
-                    h('span', { 'class': 'gmg-inspect__mark' }, isSel ? '✓' : '+'),
-                    h('span', { 'class': 'gmg-inspect__tag-name' }, sec.tag),
+                    h('div', { 'class': 'gmg-inspect__tag-inner' }, [
+                        h('span', { 'class': 'gmg-inspect__mark' }, isSel ? '✓' : '+'),
+                        h('span', { 'class': 'gmg-inspect__tag-name' }, sec.tag),
+                    ]),
                 ]),
                 countCell,
                 h('td', { 'class': 'gmg-inspect__num gmg-inspect__size' }, fmtBytes(sec.length)),

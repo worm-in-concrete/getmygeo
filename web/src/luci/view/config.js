@@ -212,10 +212,26 @@ return view.extend({
         var sysSecs = uci.sections('system', 'system') || [];
         var sysTz = (sysSecs[0] && sysSecs[0].zonename) || 'UTC';
 
+        var collectNames = function (secType) {
+            var seen = Object.create(null);
+            var out = [];
+            (uci.sections('getmygeo', secType) || []).forEach(function (sec) {
+                var nm = String(sec.name || (sec['.anonymous'] ? '' : sec['.name']) || '').trim();
+                if (!nm || seen[nm]) return;
+                seen[nm] = true;
+                out.push(nm);
+            });
+            out.sort(function (a, b) {
+                return a.toLowerCase().localeCompare(b.toLowerCase());
+            });
+            return out;
+        };
         var root = api.ui.renderConfigPage({
             global: initial.data.global,
             sandbox: initial.data.sandbox,
             hooks: initial.data.hooks,
+            availableLists: collectNames('database'),
+            availableGroups: collectNames('group'),
             systemTimezone: sysTz,
             version: versionRes.ok ? versionRes.resp : null,
             versionError: versionRes.ok ? null : versionRes.err,
