@@ -2,19 +2,33 @@ package meta
 
 import (
 	"context"
+	"net/http"
 	"runtime"
+	"strings"
+	"sync"
+	"time"
 
+	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
 	"getmygeo/internal/protocol/wireframe"
+	"getmygeo/internal/version"
 )
 
-// Handlers holds the dependencies the meta namespace needs. It is
-// deliberately minimal: build info for meta.version, and nothing
-// else. meta.methods and meta.help read from the panel directly,
-// which is passed to them at registration time.
+const updateCacheTTL = 10 * time.Minute
+
+type proxyProvider interface {
+	GlobalProxy() string
+}
+
+// Handlers holds the dependencies the meta namespace needs.
 type Handlers struct {
-	build app.BuildInfo
+	build  app.BuildInfo
+	config app.ConfigProvider
+
+	cacheMu     sync.Mutex
+	cachedInfo  version.UpdateInfo
+	cachedUntil time.Time
 }
 
 // version reports build and platform information.
@@ -29,12 +43,84 @@ func (h *Handlers) version(
 	_ VersionPayload,
 ) wireframe.Response {
 	return wireframe.NewData(VersionResponse{
-		Version: h.build.Version,
-		Commit:  h.build.Commit,
-		Date:    h.build.Date,
-		Go:      runtime.Version(),
-		OS:      runtime.GOOS,
-		Arch:    runtime.GOARCH,
+		Version:   h.build.Version,
+		Commit:    h.build.Commit,
+		Date:      h.build.Date,
+		Go:        runtime.Version(),
+		OS:        runtime.GOOS,
+		Arch:      runtime.GOARCH,
+		RepoURL:   version.RepoURL,
+		IssuesURL: version.IssuesURL,
+	})
+}
+
+func (h *Handlers) checkUpdate(
+	ctx context.Context,
+	caller wireframe.Caller,
+	p CheckUpdatePayload,
+) wireframe.Response {
+	if !p.Force {
+		h.cacheMu.Lock()
+		if !h.cachedUntil.IsZero() && time.Now().Before(h.cachedUntil) {
+			info := h.cachedInfo
+			h.cacheMu.Unlock()
+			return wireframe.NewData(CheckUpdateResponse{
+				Current:         info.Current,
+				Latest:          info.Latest,
+				UpdateAvailable: info.UpdateAvailable,
+				IsDev:           info.IsDev,
+				NoReleases:      info.NoReleases,
+				ReleaseURL:      info.ReleaseURL,
+				PublishedAt:     info.PublishedAt,
+				RepoURL:         info.RepoURL,
+				IssuesURL:       info.IssuesURL,
+				CheckedAt:       info.CheckedAt,
+				Cached:          true,
+			})
+		}
+		h.cacheMu.Unlock()
+	}
+
+	proxyURL := ""
+	if pp, ok := h.config.(proxyProvider); ok {
+		proxyURL = strings.TrimSpace(pp.GlobalProxy())
+	}
+	var (
+		client *http.Client
+		err    error
+	)
+	if proxyURL != "" {
+		client, err = pipeline.NewProxyHTTPClient(proxyURL, version.DefaultTimeout)
+		if err != nil {
+			return wireframe.NewErrorf("proxy configuration error: %v", err)
+		}
+	} else {
+		client = &http.Client{Timeout: version.DefaultTimeout}
+	}
+
+	info, err := version.CheckLatest(ctx, client, h.build.Version)
+	if err != nil {
+		logging.L.DebugContext(ctx, "meta: check_update failed",
+			"caller", caller.String(), "err", err)
+		return wireframe.NewError(err)
+	}
+
+	h.cacheMu.Lock()
+	h.cachedInfo = info
+	h.cachedUntil = time.Now().Add(updateCacheTTL)
+	h.cacheMu.Unlock()
+
+	return wireframe.NewData(CheckUpdateResponse{
+		Current:         info.Current,
+		Latest:          info.Latest,
+		UpdateAvailable: info.UpdateAvailable,
+		IsDev:           info.IsDev,
+		NoReleases:      info.NoReleases,
+		ReleaseURL:      info.ReleaseURL,
+		PublishedAt:     info.PublishedAt,
+		RepoURL:         info.RepoURL,
+		IssuesURL:       info.IssuesURL,
+		CheckedAt:       info.CheckedAt,
 	})
 }
 

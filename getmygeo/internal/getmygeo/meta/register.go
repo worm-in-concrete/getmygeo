@@ -14,7 +14,7 @@ import (
 // module should be shaped.
 func Register(pnl *wireframe.Panel, a *app.App) {
 	a.Module("meta", func() {
-		h := &Handlers{build: a.Build}
+		h := &Handlers{build: a.Build, config: a.Config}
 
 		wireframe.Register[VersionPayload](
 			pnl,
@@ -25,6 +25,17 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 			},
 			nil,
 			h.version,
+		)
+
+		wireframe.Register[CheckUpdatePayload](
+			pnl,
+			"meta.check_update",
+			wireframe.Spec{
+				Access: wireframe.AccessRead,
+				Help:   "Check GitHub Releases for a newer version",
+			},
+			nil,
+			h.checkUpdate,
 		)
 
 		wireframe.Register[MethodsPayload](

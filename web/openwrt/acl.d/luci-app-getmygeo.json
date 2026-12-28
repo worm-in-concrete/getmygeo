@@ -21,6 +21,7 @@
                 "uci": [ "get", "changes", "sections" ],
                 "getmygeo": [
                     "meta.version",
+                    "meta.check_update",
                     "meta.methods",
                     "meta.manifest",
                     "meta.schema",

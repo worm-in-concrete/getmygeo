@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -58,6 +59,14 @@ func (s *appState) SetOrch(o *orch.Orch) {
 // are performed by the privileged parent instead of the child process.
 func (s *appState) SetBrokerClient(c *broker.ChildClient) {
 	s.brokerClient.Store(c)
+}
+
+// GlobalProxy returns the configured global proxy URL, if any.
+func (s *appState) GlobalProxy() string {
+	if c := s.cfg.Load(); c != nil {
+		return strings.TrimSpace(c.Proxy)
+	}
+	return ""
 }
 
 // Config returns the current configuration. Callers must not

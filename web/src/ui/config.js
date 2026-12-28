@@ -1014,6 +1014,107 @@ export function renderPage(opts) {
     }, tr('Reset'));
 
     var meta = formatMetaSummary(o.version, o.versionError);
+    var versionData = o.version && o.version.data ? o.version.data : o.version;
+    var safeGithubHref = function (raw, fallback) {
+        var s = String(raw || '').trim();
+        if (s.indexOf('https://github.com/worm-in-concrete/getmygeo') === 0) return s;
+        return fallback;
+    };
+    var repoUrl = safeGithubHref(versionData && versionData.repo_url, 'https://github.com/worm-in-concrete/getmygeo');
+    var issuesUrl = safeGithubHref(versionData && versionData.issues_url, 'https://github.com/worm-in-concrete/getmygeo/issues');
+
+    var updateStatusEl = h('div', { 'class': 'gmg-about__status' });
+    updateStatusEl.hidden = true;
+    var updateChecking = false;
+    var checkUpdateBtn = h('button', {
+        'type': 'button',
+        'class': 'cbi-button gmg-btn gmg-about__check',
+        'onclick': function () {
+            if (updateChecking || typeof o.onCheckUpdate !== 'function') return;
+            updateChecking = true;
+            checkUpdateBtn.disabled = true;
+            checkUpdateBtn.textContent = tr('Checking…');
+            updateStatusEl.hidden = false;
+            updateStatusEl.className = 'gmg-about__status';
+            updateStatusEl.textContent = tr('Checking GitHub Releases…');
+            Promise.resolve()
+                .then(function () { return o.onCheckUpdate(); })
+                .then(function (resp) {
+                    var d = resp && resp.data ? resp.data : resp;
+                    if (!d || typeof d !== 'object') {
+                        throw new Error(tr('Empty response'));
+                    }
+                    updateStatusEl.textContent = '';
+                    var appendReleaseLink = function (href, label) {
+                        var safe = safeGithubHref(href, '');
+                        if (!safe) return;
+                        var a = document.createElement('a');
+                        a.className = 'gmg-about__link';
+                        a.setAttribute('href', safe);
+                        a.setAttribute('target', '_blank');
+                        a.setAttribute('rel', 'noopener noreferrer');
+                        a.textContent = label;
+                        updateStatusEl.appendChild(document.createTextNode(' '));
+                        updateStatusEl.appendChild(a);
+                    };
+                    if (d.no_releases) {
+                        updateStatusEl.className = 'gmg-about__status';
+                        updateStatusEl.textContent = tr('No releases published yet.');
+                    } else if (d.is_dev) {
+                        updateStatusEl.className = 'gmg-about__status gmg-about__status--warn';
+                        updateStatusEl.textContent = tr('Development build') + (d.latest ? ' · ' + tr('latest release: ') + 'v' + d.latest : '') + '.';
+                        appendReleaseLink(d.release_url, tr('View release'));
+                    } else if (d.update_available) {
+                        updateStatusEl.className = 'gmg-about__status gmg-about__status--warn';
+                        updateStatusEl.textContent = tr('Update available: ') + 'v' + d.latest + ' (' + tr('installed ') + 'v' + d.current + ').';
+                        appendReleaseLink(d.release_url, tr('Open release'));
+                    } else {
+                        updateStatusEl.className = 'gmg-about__status gmg-about__status--ok';
+                        updateStatusEl.textContent = tr('Up to date') + (d.latest ? ' (v' + d.latest + ')' : '') + '.';
+                    }
+                })
+                .catch(function (err) {
+                    updateStatusEl.className = 'gmg-about__status gmg-about__status--err';
+                    updateStatusEl.textContent = tr('Update check failed: ') + ((err && err.message) || String(err));
+                })
+                .then(function () {
+                    updateChecking = false;
+                    checkUpdateBtn.disabled = false;
+                    checkUpdateBtn.textContent = tr('Check for updates');
+                });
+        },
+    }, tr('Check for updates'));
+
+    var makeExtLink = function (href, label) {
+        var a = document.createElement('a');
+        a.className = 'cbi-button gmg-btn gmg-about__ext';
+        a.setAttribute('href', href);
+        a.setAttribute('target', '_blank');
+        a.setAttribute('rel', 'noopener noreferrer');
+        a.textContent = label;
+        return a;
+    };
+
+    var aboutSection = h('section', { 'class': 'gmg-section' }, [
+        h('div', { 'class': 'gmg-section__head' }, [
+            h('span', { 'class': 'gmg-section__title' }, tr('About & Updates')),
+        ]),
+        h('div', { 'class': 'gmg-config__card gmg-about' }, [
+            h('div', { 'class': 'gmg-about__row' }, [
+                h('div', { 'class': 'gmg-about__info' }, [
+                    h('div', {
+                        'class': 'gmg-about__ver' + (meta.isError ? ' gmg-config__meta--err' : ''),
+                    }, meta.text || tr('Version unavailable')),
+                    updateStatusEl,
+                ]),
+                h('div', { 'class': 'gmg-about__btns' }, [
+                    typeof o.onCheckUpdate === 'function' ? checkUpdateBtn : null,
+                    makeExtLink(repoUrl, 'GitHub'),
+                    makeExtLink(issuesUrl, 'Issues'),
+                ]),
+            ]),
+        ]),
+    ]);
 
     var root = h('div', { 'class': 'gmg-page gmg-config' }, [
         h('div', { 'class': 'gmg-page__head' }, [
@@ -1029,6 +1130,7 @@ export function renderPage(opts) {
             generalSection,
             sandboxSection,
             hooksSection,
+            aboutSection,
         ]),
         h('div', { 'class': 'gmg-config__actions' }, [
             saveApplyBtn,
