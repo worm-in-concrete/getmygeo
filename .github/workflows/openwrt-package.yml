@@ -7,7 +7,7 @@ on:
         description: 'Target router platform (OpenWrt SDK arch)'
         type: choice
         required: true
-        default: 'aarch64_generic'
+        default: 'all'
         options:
           - aarch64_generic
           - aarch64_cortex-a53
@@ -110,7 +110,7 @@ jobs:
               targets='[{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
               ;;
             all)
-              targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"aarch64_cortex-a53","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"x86_64","goarch":"amd64","goarm":"","gomips":""},{"sdk_arch":"arm_cortex-a9","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"mipsel_24kc","goarch":"mipsle","goarm":"","gomips":"softfloat"},{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
+              targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"aarch64_cortex-a53","goarch":"arm64","goarm":"","gomips":""},{"sdk_arch":"x86_64","goarch":"amd64","goarm":"","gomips":""},{"sdk_arch":"arm_cortex-a9","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"arm_cortex-a7_neon-vfpv4","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"arm_cortex-a15_neon-vfpv4","goarch":"arm","goarm":"7","gomips":""},{"sdk_arch":"mipsel_24kc","goarch":"mipsle","goarm":"","gomips":"softfloat"},{"sdk_arch":"mips_24kc","goarch":"mips","goarm":"","gomips":"softfloat"}]'
               ;;
             *)
               echo "Invalid target: $INPUT_TARGET" >&2

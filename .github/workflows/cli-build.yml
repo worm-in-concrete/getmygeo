@@ -1,0 +1,210 @@
+name: Standalone CLI (getmygeo-cli)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target platform (OS / arch)'
+        type: choice
+        required: true
+        default: 'all'
+        options:
+          - all
+          - linux_amd64
+          - linux_arm64
+          - linux_armv7
+          - linux_mipsle_softfloat
+          - linux_mips_softfloat
+          - darwin_amd64
+          - darwin_arm64
+          - windows_amd64
+          - windows_arm64
+      version:
+        description: 'CLI version without leading v (empty = latest v* tag)'
+        type: string
+        required: false
+        default: ''
+      publish_release:
+        description: 'Upload built CLI binaries and SHA256SUMS-cli to GitHub Releases'
+        type: boolean
+        required: false
+        default: false
+      prerelease:
+        description: 'Mark as pre-release (when creating a new release)'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Resolve CLI build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      targets: ${{ steps.meta.outputs.targets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve version and target platforms
+        id: meta
+        env:
+          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          ver="$INPUT_VERSION"
+          if [ -z "$ver" ]; then
+            git fetch --tags --force
+            latest_tag="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1 || true)"
+            ver="${latest_tag#v}"
+            ver="${ver:-0.1.0}"
+          fi
+          ver="${ver#v}"
+
+          case "$ver" in
+            *[!0-9A-Za-z._-]*|"")
+              echo "Invalid version: $ver" >&2
+              exit 1
+              ;;
+          esac
+
+          case "$INPUT_TARGET" in
+            linux_amd64)
+              targets='[{"id":"linux-amd64","goos":"linux","goarch":"amd64","goarm":"","gomips":"","ext":""}]'
+              ;;
+            linux_arm64)
+              targets='[{"id":"linux-arm64","goos":"linux","goarch":"arm64","goarm":"","gomips":"","ext":""}]'
+              ;;
+            linux_armv7)
+              targets='[{"id":"linux-armv7","goos":"linux","goarch":"arm","goarm":"7","gomips":"","ext":""}]'
+              ;;
+            linux_mipsle_softfloat)
+              targets='[{"id":"linux-mipsle-softfloat","goos":"linux","goarch":"mipsle","goarm":"","gomips":"softfloat","ext":""}]'
+              ;;
+            linux_mips_softfloat)
+              targets='[{"id":"linux-mips-softfloat","goos":"linux","goarch":"mips","goarm":"","gomips":"softfloat","ext":""}]'
+              ;;
+            darwin_amd64)
+              targets='[{"id":"darwin-amd64","goos":"darwin","goarch":"amd64","goarm":"","gomips":"","ext":""}]'
+              ;;
+            darwin_arm64)
+              targets='[{"id":"darwin-arm64","goos":"darwin","goarch":"arm64","goarm":"","gomips":"","ext":""}]'
+              ;;
+            windows_amd64)
+              targets='[{"id":"windows-amd64","goos":"windows","goarch":"amd64","goarm":"","gomips":"","ext":".exe"}]'
+              ;;
+            windows_arm64)
+              targets='[{"id":"windows-arm64","goos":"windows","goarch":"arm64","goarm":"","gomips":"","ext":".exe"}]'
+              ;;
+            all)
+              targets='[{"id":"linux-amd64","goos":"linux","goarch":"amd64","goarm":"","gomips":"","ext":""},{"id":"linux-arm64","goos":"linux","goarch":"arm64","goarm":"","gomips":"","ext":""},{"id":"linux-armv7","goos":"linux","goarch":"arm","goarm":"7","gomips":"","ext":""},{"id":"linux-mipsle-softfloat","goos":"linux","goarch":"mipsle","goarm":"","gomips":"softfloat","ext":""},{"id":"linux-mips-softfloat","goos":"linux","goarch":"mips","goarm":"","gomips":"softfloat","ext":""},{"id":"darwin-amd64","goos":"darwin","goarch":"amd64","goarm":"","gomips":"","ext":""},{"id":"darwin-arm64","goos":"darwin","goarch":"arm64","goarm":"","gomips":"","ext":""},{"id":"windows-amd64","goos":"windows","goarch":"amd64","goarm":"","gomips":"","ext":".exe"},{"id":"windows-arm64","goos":"windows","goarch":"arm64","goarm":"","gomips":"","ext":".exe"}]'
+              ;;
+            *)
+              echo "Invalid target: $INPUT_TARGET" >&2
+              exit 1
+              ;;
+          esac
+
+          echo "Resolved version=${ver}, target=${INPUT_TARGET}"
+          echo "version=${ver}" >> "$GITHUB_OUTPUT"
+          echo "targets=${targets}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build getmygeo-cli (${{ matrix.target.id }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Cross-compile getmygeo-cli
+        working-directory: getmygeo
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.target.goos }}
+          GOARCH: ${{ matrix.target.goarch }}
+          TARGET_GOARM: ${{ matrix.target.goarm }}
+          TARGET_GOMIPS: ${{ matrix.target.gomips }}
+          TARGET_ID: ${{ matrix.target.id }}
+          TARGET_EXT: ${{ matrix.target.ext }}
+          PKG_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -n "$TARGET_GOARM" ]; then export GOARM="$TARGET_GOARM"; fi
+          if [ -n "$TARGET_GOMIPS" ]; then export GOMIPS="$TARGET_GOMIPS"; fi
+          commit="$(git rev-parse --short HEAD)"
+          bdate="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          mkdir -p ../dist-cli
+          out="../dist-cli/getmygeo-cli-${PKG_VER}-${TARGET_ID}${TARGET_EXT}"
+          go build -trimpath \
+            -ldflags "-s -w -X main.buildVersion=${PKG_VER} -X main.buildCommit=${commit} -X main.buildDate=${bdate}" \
+            -o "$out" ./cmd/getmygeo-cli
+          ls -lh "$out"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: getmygeo-cli-${{ needs.prepare.outputs.version }}-${{ matrix.target.id }}
+          path: dist-cli/
+          retention-days: 3
+
+  publish:
+    name: Publish CLI binaries to GitHub Releases
+    if: inputs.publish_release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built CLI artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: getmygeo-cli-${{ needs.prepare.outputs.version }}-*
+          merge-multiple: true
+          path: release-assets
+
+      - name: Generate SHA256SUMS-cli
+        run: |
+          set -euo pipefail
+          rm -f release-assets/SHA256SUMS-cli
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "No CLI binaries found to publish." >&2
+            exit 1
+          fi
+          (cd release-assets && sha256sum -- * > SHA256SUMS-cli)
+          ls -lh release-assets
+
+      - name: Upload CLI assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          PKG_VER: ${{ needs.prepare.outputs.version }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          tag="v${PKG_VER}"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release ${tag} already exists; uploading CLI assets with --clobber"
+            gh release upload "$tag" release-assets/* --repo "$REPO" --clobber
+          else
+            args=(--repo "$REPO" --target "$TARGET_SHA" --title "$tag" --generate-notes)
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              args+=(--prerelease)
+            fi
+            echo "Creating release ${tag} (prerelease=${IS_PRERELEASE})"
+            gh release create "$tag" release-assets/* "${args[@]}"
+          fi
