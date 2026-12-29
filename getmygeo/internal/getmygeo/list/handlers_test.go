@@ -98,7 +98,9 @@ func setupListTest(t *testing.T, initial []uci.List) (*Handlers, *uci.Config, *s
 	}
 
 	rootCtx, cancel := context.WithCancel(context.Background())
-	env := orch.NewEnvironment(cfg, sb, nil)
+	orcCfg := *cfg
+	orcCfg.Lists = append([]uci.List(nil), cfg.Lists...)
+	env := orch.NewEnvironment(&orcCfg, sb, nil)
 	o := orch.New(rootCtx, nil, env, 1)
 	ms := state.New(filepath.Join(stateDir, state.FileName))
 	o.SetMetaStore(ms)
