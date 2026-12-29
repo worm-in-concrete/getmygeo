@@ -10,7 +10,7 @@
         "test:all":    "npm run test && npm run build:dev && npm run test:wrapped"
     },
     "devDependencies": {
-        "webpack": "^5.95.0",
+        "webpack": "^5.114.4",
         "webpack-cli": "^5.1.4"
     }
 }
