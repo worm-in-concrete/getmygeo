@@ -26,9 +26,9 @@
 
 .gmg-inspect__layout {
     display: grid;
-    grid-template-columns: minmax(0, 1.55fr) minmax(280px, 1fr);
+    grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
     gap: var(--gmg-gap-lg);
-    align-items: stretch;
+    align-items: start;
 }
 
 .gmg-inspect__main {
@@ -283,8 +283,9 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    height: 0;
-    min-height: 100%;
+    height: auto;
+    min-height: 460px;
+    max-height: min(76vh, 780px);
     overflow: hidden;
 }
 
@@ -324,6 +325,10 @@
     gap: var(--gmg-gap-md);
     padding: var(--gmg-gap-md) var(--gmg-gap-lg) var(--gmg-gap-lg);
     overflow-y: auto;
+}
+
+.gmg-inspect-side__body--preview {
+    overflow: hidden;
 }
 
 .gmg-inspect-side__empty {
@@ -451,7 +456,7 @@
 
 .gmg-inspect-preview {
     flex: 1 1 auto;
-    min-height: 220px;
+    min-height: 280px;
     margin: 0;
     padding: 10px 12px;
     border: 1px solid var(--border-color, #333);
@@ -476,6 +481,11 @@
     .gmg-inspect-side {
         height: auto;
         min-height: 0;
+        max-height: none;
+        overflow: visible;
+    }
+
+    .gmg-inspect-side__body--preview {
         overflow: visible;
     }
 

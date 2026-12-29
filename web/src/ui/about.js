@@ -218,7 +218,6 @@ export function renderPage(opts) {
 
     // ─── Daemon status & Check button ───────────────────────────
     var daemonBadgeEl = h('span', { 'class': 'gmg-about__badge' }, tr('Unknown'));
-    var daemonTimeEl = h('span', { 'class': 'gmg-about__time' }, '');
     var daemonBodyEl = h('div', { 'class': 'gmg-about__daemon-body' });
     var daemonChecking = false;
 
@@ -229,7 +228,6 @@ export function renderPage(opts) {
             daemonBadgeEl.className = 'gmg-about__badge gmg-about__badge--err';
             daemonBadgeEl.textContent = tr('Offline');
             daemonBodyEl.appendChild(h('div', { 'class': 'gmg-about__text--err' }, tr('Daemon check failed: ') + errMsg));
-            daemonTimeEl.textContent = formatClock(new Date());
             return;
         }
 
@@ -242,7 +240,6 @@ export function renderPage(opts) {
             daemonBadgeEl.className = 'gmg-about__badge gmg-about__badge--err';
             daemonBadgeEl.textContent = tr('Error');
             daemonBodyEl.appendChild(h('div', { 'class': 'gmg-about__text--err' }, errMsg));
-            daemonTimeEl.textContent = formatClock(new Date());
             return;
         }
 
@@ -292,7 +289,6 @@ export function renderPage(opts) {
                 return h('li', {}, String(w));
             })));
         }
-        daemonTimeEl.textContent = formatClock(new Date());
     }
 
     var checkDaemonBtn = h('button', {
@@ -339,9 +335,11 @@ export function renderPage(opts) {
                     h('span', { 'class': 'gmg-section__title' }, tr('Binary & Updates')),
                     h('span', { 'class': 'gmg-about__auto-note' }, tr('Auto-checked every minute while active')),
                 ]),
-                h('div', { 'class': 'gmg-config__card gmg-about__card' }, [
+                h('div', { 'class': 'gmg-about__card' }, [
                     verGrid,
-                    typeof o.onCheckUpdate === 'function' ? updateBannerEl : null,
+                    typeof o.onCheckUpdate === 'function'
+                        ? h('div', { 'class': 'gmg-about__update-wrap' }, [updateBannerEl])
+                        : null,
                 ]),
             ]),
             h('section', { 'class': 'gmg-section' }, [
@@ -349,11 +347,10 @@ export function renderPage(opts) {
                     h('span', { 'class': 'gmg-section__title' }, tr('Daemon status')),
                     h('div', { 'class': 'gmg-about__head-right' }, [
                         daemonBadgeEl,
-                        daemonTimeEl,
                         typeof o.onCheckDaemon === 'function' ? checkDaemonBtn : null,
                     ]),
                 ]),
-                h('div', { 'class': 'gmg-config__card gmg-about__card' }, [
+                h('div', { 'class': 'gmg-about__card' }, [
                     daemonBodyEl,
                 ]),
             ]),

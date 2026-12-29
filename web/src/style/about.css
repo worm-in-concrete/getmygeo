@@ -54,24 +54,33 @@ body a.cbi-button.gmg-btn.gmg-about__ext:focus {
 .gmg-about__head-right {
     display: flex;
     align-items: center;
-    gap: var(--gmg-gap-sm);
+    gap: 10px;
     flex-wrap: wrap;
 }
 
 .gmg-about__card {
-    gap: var(--gmg-gap-md);
+    display: flex;
+    flex-direction: column;
+    gap: var(--gmg-gap-lg);
+    padding: 18px 20px;
+    min-width: 0;
+}
+
+.gmg-about__update-wrap {
+    padding-top: var(--gmg-gap-lg);
+    border-top: 1px solid rgba(127, 127, 127, 0.16);
 }
 
 .gmg-about__kv {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: var(--gmg-gap-md) var(--gmg-gap-lg);
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 14px 24px;
 }
 
 .gmg-about__kv-item {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 4px;
     min-width: 0;
 }
 
@@ -89,13 +98,14 @@ body a.cbi-button.gmg-btn.gmg-about__ext:focus {
 
 .gmg-about__kv-val {
     font-size: var(--gmg-font-md);
+    font-weight: 500;
     color: var(--text-color, #eee);
     overflow-wrap: anywhere;
 }
 
 .gmg-about__mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 12px;
+    font-size: 13px;
 }
 
 .gmg-about__text--err {

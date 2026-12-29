@@ -8,15 +8,6 @@
     "luci-app-getmygeo-read": {
         "description": "Read-only access to getmygeo logs, lists, and metadata",
         "read": {
-            "cgi-io": [ "exec" ],
-            "file": {
-                "/usr/libexec/rpcd/getmygeo": [ "exec" ],
-                "uci:getmygeo.limits.path_output_dir": [ "read" ],
-                "uci:getmygeo.limits.path_configs_dir": [ "read" ],
-                "uci:getmygeo.limits.path_tmp_dir": [ "read" ],
-                "uci:getmygeo.limits.path_state_dir": [ "read" ],
-                "uci:getmygeo.limits.path_input_dir": [ "read" ]
-            },
             "ubus": {
                 "uci": [ "get", "changes", "sections" ],
                 "getmygeo": [
@@ -40,7 +31,7 @@
                     "group.all"
                 ]
             },
-            "uci": [ "getmygeo" ]
+            "uci": [ "getmygeo", "system" ]
         }
     },
     "luci-app-getmygeo-write": {

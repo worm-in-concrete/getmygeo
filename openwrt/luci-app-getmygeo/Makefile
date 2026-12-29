@@ -46,7 +46,7 @@ endef
 define Package/luci-app-getmygeo/postinst
 #!/bin/sh
 if [ -z "$${IPKG_INSTROOT}" ]; then
-	rm -rf /tmp/luci-indexcache /tmp/luci-modulecache 2>/dev/null || true
+	rm -rf /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
 	/etc/init.d/rpcd reload 2>/dev/null || true
 fi
 exit 0
