@@ -158,6 +158,9 @@ export function createApp({ root, api, actions }) {
             engine.handleBatch(events);
             if (!Array.isArray(events)) return;
             for (var i = 0; i < events.length; i++) {
+                if (typeof actions.onEvent === 'function') {
+                    actions.onEvent(events[i]);
+                }
                 if (shouldRefreshMeta(events[i])) {
                     refreshListMeta(events[i].payload.name);
                 }
@@ -336,6 +339,37 @@ export function createApp({ root, api, actions }) {
 
     // ─── Запуск ─────────────────────────────────────────────────
 
+    function trackUpdate(name) {
+        if (!name) return;
+        var payload = { name: name };
+        var targets = adapter.sink.match('list.update', payload);
+        var btn = null;
+        for (var i = 0; i < targets.length; i++) {
+            var cand = targets[i].querySelector('[data-gmg-tag="update"]');
+            if (cand) {
+                btn = cand;
+                cand.classList.add('gmg-btn--pending');
+                break;
+            }
+        }
+        var existing = tasks.match('list.update', payload);
+        if (existing) {
+            if (btn) existing.el = btn;
+            return;
+        }
+        var task = tasks.create('list.update', payload, function (t, event) {
+            var isPipelineDone = event.state === 'success' &&
+                event.payload &&
+                event.payload.phase === 'pipeline';
+            if (event.state === 'failure' || isPipelineDone ||
+                (event.state === 'success' && event.payload && event.payload.phase === 'deploy')) {
+                tasks.remove(t);
+                if (t.el) t.el.classList.remove('gmg-btn--pending');
+            }
+        });
+        task.el = btn;
+    }
+
     return {
         start: function () {
             if (started) return;
@@ -374,6 +408,8 @@ export function createApp({ root, api, actions }) {
 
         stop: stopApp,
 
+        rebuild: function () { adapter.rebuild(); },
+        trackUpdate: trackUpdate,
         tasks: tasks,
         adapter: adapter,
     };

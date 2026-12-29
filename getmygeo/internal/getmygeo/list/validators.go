@@ -87,6 +87,39 @@ func RequireUniqueList(a *app.App) wireframe.Validator[SetPayload] {
 	}
 }
 
+// RequireUniqueTarget rejects list.create or list.set when the resulting
+// compiled target path collides with another configured list.
+func RequireUniqueTarget(a *app.App, isCreate bool) wireframe.Validator[SetPayload] {
+	return func(_ context.Context, _ wireframe.Caller, p SetPayload) error {
+		if a.Config == nil {
+			return nil
+		}
+		var outDirs, cfgDirs []string
+		if p.OutType == "srs" {
+			cfgDirs = a.SandboxRoots("srs")
+		} else {
+			outDirs = a.SandboxRoots(p.OutType)
+		}
+		targetRaw := uci.ResolveTargetPath(p.Name, p.OutType, p.Path, outDirs, cfgDirs)
+		candCanon := uci.CanonicalTargetPath(targetRaw)
+		if candCanon == "" {
+			return nil
+		}
+		for _, existing := range a.Config.Lists() {
+			if !isCreate && existing.Name == p.Name {
+				continue
+			}
+			if existing.Target == "" {
+				continue
+			}
+			if uci.CanonicalTargetPath(existing.Target) == candCanon {
+				return fmt.Errorf("target path %q overlaps with list %q", targetRaw, existing.Name)
+			}
+		}
+		return nil
+	}
+}
+
 // RequireDeleteExists rejects list.delete for a list that is
 // not in the configuration.
 //
@@ -218,7 +251,7 @@ func RequireSandboxPath(a *app.App) wireframe.Validator[SetPayload] {
 // Если правила разойдутся, победит uci.ValidListName, потому
 // что именно он применяется на входе файла.
 func validListName(name string) bool {
-	if len(name) == 0 || len(name) > 64 {
+	if len(name) == 0 || len(name) > 64 || name == "." || name == ".." {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

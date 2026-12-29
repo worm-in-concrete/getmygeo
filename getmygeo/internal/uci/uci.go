@@ -3,6 +3,7 @@ package uci
 import (
 	"bufio"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -316,20 +317,43 @@ func splitComma(v string) []string {
 // TargetPath returns the on-disk path of the compiled file for this
 // list, honoring the custom path option when present.
 func (l *List) TargetPath(c *Config) string {
-	base := l.Path
+	if l == nil {
+		return ""
+	}
+	var outputDirs, configDirs []string
+	if c != nil {
+		outputDirs = c.OutputDirs
+		configDirs = c.ConfigDirs
+	}
+	return ResolveTargetPath(l.Name, l.OutType, l.Path, outputDirs, configDirs)
+}
+
+// ResolveTargetPath computes the destination file path for a list given its
+// name, output format, optional custom directory override, and sandbox roots.
+func ResolveTargetPath(name, outType, customPath string, outputDirs, configDirs []string) string {
+	if name == "" {
+		return ""
+	}
+	base := customPath
 	if base == "" {
-		if l.OutType == "srs" {
-			base = c.ConfigDirs[0]
+		if outType == "srs" {
+			if len(configDirs) > 0 {
+				base = configDirs[0]
+			}
 		} else {
-			base = c.OutputDirs[0]
+			if len(outputDirs) > 0 {
+				base = outputDirs[0]
+			}
 		}
 	}
 	base = strings.TrimSuffix(strings.TrimSuffix(base, "/"), "\\")
+	if base == "" {
+		return ""
+	}
 
-	name := l.Name
 	if !strings.Contains(name, ".") {
-		switch l.OutType {
-		case "dat":
+		switch outType {
+		case "", "dat":
 			name = name + ".dat"
 		case "srs":
 			name = name + ".srs"
@@ -348,4 +372,111 @@ func (l *List) TargetPath(c *Config) string {
 		}
 	}
 	return base + "/" + name
+}
+
+// TargetOverlap describes two lists whose resolved target paths collide on disk.
+type TargetOverlap struct {
+	First  string
+	Second string
+	Target string
+}
+
+// CanonicalTargetPath normalizes a target path lexically and resolves symlinks
+// along any existing parent directory so symlinked directory aliases pointing
+// at the same artifact are treated as identical.
+func CanonicalTargetPath(p string) string {
+	if p == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(p)
+	dir := filepath.Dir(cleaned)
+	base := filepath.Base(cleaned)
+	if resolvedDir := evalExistingDir(dir); resolvedDir != "" {
+		return filepath.Clean(filepath.Join(resolvedDir, base))
+	}
+	return cleaned
+}
+
+func evalExistingDir(dir string) string {
+	var tail []string
+	cur := filepath.Clean(dir)
+	for cur != "" && cur != "." && cur != string(filepath.Separator) {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+	if cur != "" {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+	}
+	return ""
+}
+
+// FindTargetConflict returns the conflicting list name and target path if
+// candidate resolves to the same on-disk artifact as another list in c
+// (skipping excludeName).
+func (c *Config) FindTargetConflict(candidate *List, excludeName string) (otherName, target string, ok bool) {
+	if c == nil || candidate == nil {
+		return "", "", false
+	}
+	candRaw := candidate.TargetPath(c)
+	candCanon := CanonicalTargetPath(candRaw)
+	if candCanon == "" {
+		return "", "", false
+	}
+	for i := range c.Lists {
+		other := &c.Lists[i]
+		if excludeName != "" && other.Name == excludeName {
+			continue
+		}
+		otherRaw := other.TargetPath(c)
+		if otherRaw == "" {
+			continue
+		}
+		if CanonicalTargetPath(otherRaw) == candCanon {
+			return other.Name, candRaw, true
+		}
+	}
+	return "", "", false
+}
+
+// FindTargetOverlaps returns every pair of lists in c whose resolved output
+// paths collide.
+func (c *Config) FindTargetOverlaps() []TargetOverlap {
+	if c == nil || len(c.Lists) < 2 {
+		return nil
+	}
+	seen := make(map[string]string, len(c.Lists))
+	var overlaps []TargetOverlap
+	for i := range c.Lists {
+		l := &c.Lists[i]
+		raw := l.TargetPath(c)
+		canon := CanonicalTargetPath(raw)
+		if canon == "" {
+			continue
+		}
+		if prev, exists := seen[canon]; exists {
+			overlaps = append(overlaps, TargetOverlap{
+				First:  prev,
+				Second: l.Name,
+				Target: raw,
+			})
+			continue
+		}
+		seen[canon] = l.Name
+	}
+	return overlaps
 }

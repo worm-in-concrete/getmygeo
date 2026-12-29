@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 // WriteAtomic записывает data в path атомарно: временный файл
@@ -77,4 +78,31 @@ func WriteAtomic(path string, data []byte) error {
 
 	success = true
 	return nil
+}
+
+// CleanTempFiles removes orphaned .getmygeo-*.tmp files left beside configPath
+// after an unclean shutdown. Non-matching files and directories are left untouched.
+func CleanTempFiles(configPath string) int {
+	if configPath == "" {
+		return 0
+	}
+	dir := filepath.Dir(configPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, ".getmygeo-") || !strings.HasSuffix(name, ".tmp") {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	return removed
 }

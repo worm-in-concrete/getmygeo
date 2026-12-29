@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,8 +89,6 @@ func setupListTest(t *testing.T, initial []uci.List) (*Handlers, *uci.Config, *s
 	if err != nil {
 		t.Fatalf("sandbox.New: %v", err)
 	}
-	t.Cleanup(func() { _ = sb.Close() })
-
 	cfg := &uci.Config{
 		TmpDirs:    []string{tmpDir},
 		OutputDirs: []string{outDir},
@@ -97,10 +97,15 @@ func setupListTest(t *testing.T, initial []uci.List) (*Handlers, *uci.Config, *s
 		Lists:      initial,
 	}
 
+	rootCtx, cancel := context.WithCancel(context.Background())
 	env := orch.NewEnvironment(cfg, sb, nil)
-	o := orch.New(context.Background(), nil, env, 1)
+	o := orch.New(rootCtx, nil, env, 1)
 	ms := state.New(filepath.Join(stateDir, state.FileName))
 	o.SetMetaStore(ms)
+	t.Cleanup(func() {
+		cancel()
+		o.Wait()
+	})
 
 	a := &app.App{
 		Orch:   o,
@@ -145,8 +150,8 @@ func TestSet_RemovesStaleArtifactOnFormatChange(t *testing.T) {
 	if _, err := os.Stat(oldFile); !os.IsNotExist(err) {
 		t.Fatalf("expected stale artifact %s to be removed, err=%v", oldFile, err)
 	}
-	if _, ok := ms.Get("test"); ok {
-		t.Fatalf("expected stale state entry to be cleared after format change")
+	if e, ok := ms.Get("test"); ok && (e.ETag != "" || e.SHA256 != "" || e.NotModified) {
+		t.Fatalf("expected stale cached validators to be cleared after format change, got %+v", e)
 	}
 
 	newFile := filepath.Join(cfgDir, "test.srs")
@@ -157,20 +162,16 @@ func TestSet_RemovesStaleArtifactOnFormatChange(t *testing.T) {
 	if data.List.Target != newFile || data.List.Exists {
 		t.Fatalf("unexpected ListInfo after format change: %+v", data.List)
 	}
+	if data.UpdateStatus != "started" {
+		t.Fatalf("expected UpdateStatus=started after format change, got %q", data.UpdateStatus)
+	}
 }
 
-func TestSet_KeepsArtifactWhenTargetUnchangedOrShared(t *testing.T) {
+func TestSet_KeepsArtifactOnScheduleOnlyEditAndRejectsOverlap(t *testing.T) {
 	h, _, _, outDir, _ := setupListTest(t, []uci.List{
 		{
 			Name:    "alpha",
 			URL:     "https://example.com/a.txt",
-			Enabled: true,
-			Type:    "ip",
-			OutType: "dat",
-		},
-		{
-			Name:    "alpha.dat",
-			URL:     "https://example.com/c.txt",
 			Enabled: true,
 			Type:    "ip",
 			OutType: "dat",
@@ -182,10 +183,10 @@ func TestSet_KeepsArtifactWhenTargetUnchangedOrShared(t *testing.T) {
 		t.Fatalf("seed alpha.dat: %v", err)
 	}
 
-	// Unchanged target path/format keeps the existing artifact.
+	// Schedule-only edit keeps the existing artifact and skips rebuild.
 	resp := h.set(context.Background(), wireframe.Caller{}, SetPayload{
 		Name:     "alpha",
-		URL:      "https://example.com/a2.txt",
+		URL:      "https://example.com/a.txt",
 		Enabled:  true,
 		Type:     "ip",
 		OutType:  "dat",
@@ -194,23 +195,37 @@ func TestSet_KeepsArtifactWhenTargetUnchangedOrShared(t *testing.T) {
 	if !resp.OK {
 		t.Fatalf("list.set unchanged failed: %s", resp.Error)
 	}
+	var data SetResponse
+	if err := resp.DecodeData(&data); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if data.UpdateStatus != "" {
+		t.Fatalf("expected empty UpdateStatus on schedule-only edit, got %q", data.UpdateStatus)
+	}
 	if _, err := os.Stat(alphaFile); err != nil {
 		t.Fatalf("expected artifact %s to remain: %v", alphaFile, err)
 	}
 
-	// Switching "alpha" to "srs" keeps alpha.dat because "alpha.dat" list still targets it.
-	resp = h.set(context.Background(), wireframe.Caller{}, SetPayload{
-		Name:    "alpha",
-		URL:     "https://example.com/a2.txt",
+	// Validator & mutation both reject creating an overlapping list ("alpha.dat").
+	vErr := RequireUniqueTarget(h.app, true)(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:    "alpha.dat",
+		URL:     "https://example.com/c.txt",
 		Enabled: true,
 		Type:    "ip",
-		OutType: "srs",
+		OutType: "dat",
 	})
-	if !resp.OK {
-		t.Fatalf("list.set shared failed: %s", resp.Error)
+	if vErr == nil || !strings.Contains(vErr.Error(), "overlaps") {
+		t.Fatalf("expected RequireUniqueTarget overlap error, got %v", vErr)
 	}
-	if _, err := os.Stat(alphaFile); err != nil {
-		t.Fatalf("expected shared artifact %s to remain: %v", alphaFile, err)
+	resp = h.create(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:    "alpha.dat",
+		URL:     "https://example.com/c.txt",
+		Enabled: true,
+		Type:    "ip",
+		OutType: "dat",
+	})
+	if resp.OK || !strings.Contains(resp.Error, "overlaps") {
+		t.Fatalf("expected create overlap rejection, got OK=%v err=%q", resp.OK, resp.Error)
 	}
 }
 
@@ -374,5 +389,169 @@ func TestGetAndStatus_AttachStateMetadata(t *testing.T) {
 	}
 	if st.LatestUpdated != 1700000050 {
 		t.Fatalf("LatestUpdated = %d, want 1700000050", st.LatestUpdated)
+	}
+}
+
+func TestDelete_RemovesTargetFileAndRejectsOpenHolder(t *testing.T) {
+	h, cfg, _, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "todel",
+			URL:     "https://example.com/d.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+	})
+
+	fp := filepath.Join(outDir, "todel.dat")
+	if err := os.WriteFile(fp, []byte("compiled"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+
+	if runtime.GOOS == "linux" {
+		f, err := os.Open(fp)
+		if err != nil {
+			t.Fatalf("open: %v", err)
+		}
+		resp := h.remove(context.Background(), wireframe.Caller{}, DeletePayload{Name: "todel"})
+		if resp.OK {
+			_ = f.Close()
+			t.Fatalf("expected delete to refuse while file is held open")
+		}
+		_ = f.Close()
+
+		// List and file must both survive the refused delete.
+		if cfg.FindList("todel") == nil {
+			t.Fatalf("list config removed despite open holder")
+		}
+		if _, err := os.Stat(fp); err != nil {
+			t.Fatalf("target file missing after refused delete: %v", err)
+		}
+	}
+
+	resp := h.remove(context.Background(), wireframe.Caller{}, DeletePayload{Name: "todel"})
+	if !resp.OK {
+		t.Fatalf("delete after release failed: %s", resp.Error)
+	}
+	if _, err := os.Stat(fp); !os.IsNotExist(err) {
+		t.Fatalf("expected deleted target file %s to be removed, err=%v", fp, err)
+	}
+}
+
+func TestSet_RejectsMoveWhenOldTargetHeldOpen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux proc holder detection")
+	}
+	h, cfg, _, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "busy",
+			URL:     "https://example.com/b.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+	})
+
+	fp := filepath.Join(outDir, "busy.dat")
+	if err := os.WriteFile(fp, []byte("compiled"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	f, err := os.Open(fp)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer f.Close()
+
+	resp := h.set(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:    "busy",
+		URL:     "https://example.com/b.txt",
+		Enabled: false,
+		Type:    "ip",
+		OutType: "srs",
+	})
+	if resp.OK {
+		t.Fatalf("expected set changing output format to fail while old target held open")
+	}
+	if l := cfg.FindList("busy"); l == nil || l.OutType != "dat" {
+		t.Fatalf("expected config to stay dat after refused move, got %+v", l)
+	}
+}
+
+func TestSet_AutoRebuildsOnFilterChange(t *testing.T) {
+	h, _, _, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "flt",
+			URL:     "https://example.com/f.txt",
+			Enabled: true,
+			Type:    "domain",
+			OutType: "plain",
+		},
+	})
+	fp := filepath.Join(outDir, "flt.txt")
+	if err := os.WriteFile(fp, []byte("example.com\n"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+
+	sel := "youtube"
+	resp := h.set(context.Background(), wireframe.Caller{}, SetPayload{
+		Name:      "flt",
+		URL:       "https://example.com/f.txt",
+		Enabled:   true,
+		Type:      "domain",
+		OutType:   "plain",
+		SelectTag: &sel,
+	})
+	if !resp.OK {
+		t.Fatalf("list.set filter change failed: %s", resp.Error)
+	}
+	var data SetResponse
+	if err := resp.DecodeData(&data); err != nil {
+		t.Fatalf("DecodeData: %v", err)
+	}
+	if data.UpdateStatus != "started" {
+		t.Fatalf("expected UpdateStatus=started on select_tag edit, got %q", data.UpdateStatus)
+	}
+}
+
+func TestDelete_OverlappingTargetAllowedWhileHeldOpen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux proc holder detection")
+	}
+	h, cfg, _, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "shared",
+			URL:     "https://example.com/a.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+		{
+			Name:    "shared.dat",
+			URL:     "https://example.com/b.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+	})
+
+	fp := filepath.Join(outDir, "shared.dat")
+	if err := os.WriteFile(fp, []byte("shared"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	f, err := os.Open(fp)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer f.Close()
+
+	resp := h.remove(context.Background(), wireframe.Caller{}, DeletePayload{Name: "shared"})
+	if !resp.OK {
+		t.Fatalf("expected delete of overlapping list to succeed without removing shared file: %s", resp.Error)
+	}
+	if cfg.FindList("shared") != nil {
+		t.Fatalf("expected list shared to be removed from config")
+	}
+	if _, err := os.Stat(fp); err != nil {
+		t.Fatalf("expected shared artifact to remain on disk: %v", err)
 	}
 }

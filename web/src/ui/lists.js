@@ -157,6 +157,9 @@ function renderTile(list) {
                 h('span', { 'class': mtimeClass }, mtime),
             ]),
         ]),
+        h('div', {
+            'class': 'gmg-tile__live' + (list.last_error ? ' gmg-tile__live--err' : ' gmg-tile__hidden'),
+        }, list.last_error || ''),
     ]);
 
     tile.addEventListener('gmg:event', onTileEvent);
@@ -208,14 +211,59 @@ function flashTile(el, ok) {
     }, 1800);
 }
 
+function phaseLabel(phase, msg) {
+    if (msg && msg !== 'started') {
+        if (msg === 'not modified') return _('Up to date');
+        if (msg === 'updated') return '';
+        if (msg === 'skipped') return _('Skipped');
+        return msg;
+    }
+    switch (phase) {
+        case 'download': return _('Downloading…');
+        case 'parse': return _('Parsing…');
+        case 'convert': return _('Converting…');
+        case 'deploy': return _('Deploying…');
+        case 'pipeline': return _('Updating…');
+        default: return phase ? (phase + '…') : _('Updating…');
+    }
+}
+
+function setTileLive(tile, text, mode) {
+    var liveEl = tile && tile.querySelector('.gmg-tile__live');
+    if (!liveEl) return;
+    liveEl.classList.remove('gmg-tile__live--active', 'gmg-tile__live--err', 'gmg-tile__hidden');
+    if (!text) {
+        liveEl.textContent = '';
+        liveEl.classList.add('gmg-tile__hidden');
+        return;
+    }
+    liveEl.textContent = text;
+    if (mode === 'err') {
+        liveEl.classList.add('gmg-tile__live--err');
+    } else if (mode === 'active') {
+        liveEl.classList.add('gmg-tile__live--active');
+    }
+}
+
 function onTileEvent(ev) {
     var el = ev.currentTarget;
     var event = ev.detail;
+    var payload = event && event.payload;
+    var phase = payload && payload.phase;
 
-    if (event.state === 'success') {
+    if (event.state === 'start') {
+        setTileLive(el, phaseLabel(phase, payload && payload.msg), 'active');
+    } else if (event.state === 'success') {
         flashTile(el, true);
+        if (phase === 'pipeline' || phase === 'deploy') {
+            setTileLive(el, '', '');
+        } else {
+            var lbl = phaseLabel(phase, payload && payload.msg);
+            if (lbl) setTileLive(el, lbl, 'active');
+        }
     } else if (event.state === 'failure') {
         flashTile(el, false);
+        setTileLive(el, (payload && payload.msg) || _('Update failed'), 'err');
     }
 }
 
@@ -273,6 +321,15 @@ function applyTileMeta(tile, info) {
             values[1].textContent = info.target || '—';
             var copyBtn = tile.querySelector('.gmg-tile__copy');
             if (copyBtn) copyBtn.disabled = !info.target;
+        }
+    }
+
+    if (info.last_error) {
+        setTileLive(tile, info.last_error, 'err');
+    } else {
+        var liveEl = tile.querySelector('.gmg-tile__live');
+        if (liveEl && !liveEl.classList.contains('gmg-tile__live--active')) {
+            setTileLive(tile, '', '');
         }
     }
 }

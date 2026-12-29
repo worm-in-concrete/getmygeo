@@ -125,6 +125,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 				ValidateListPayload,
 				RequireExists(func(p SetPayload) string { return p.Name }, a),
 				RequireSandboxPath(a),
+				RequireUniqueTarget(a, false),
 			},
 			h.set,
 		)
@@ -140,6 +141,7 @@ func Register(pnl *wireframe.Panel, a *app.App) {
 				ValidateListPayload,
 				RequireUniqueList(a),
 				RequireSandboxPath(a),
+				RequireUniqueTarget(a, true),
 			},
 			h.create,
 		)

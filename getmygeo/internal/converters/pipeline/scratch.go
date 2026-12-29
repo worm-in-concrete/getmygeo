@@ -126,6 +126,10 @@ func (s *RoundRobinScratch) Allocate(hint string) (string, error) {
 //  Common helpers
 // ─────────────────────────────────────────────────────────────────────────
 
+// WorkspacePrefix identifies getmygeo scratch subdirectories so startup cleanup
+// can safely remove orphaned workspaces even in shared temporary directories.
+const WorkspacePrefix = "gmg-ws-"
+
 // makeWorkspace creates a uniquely-named subdirectory under root.
 //
 // The name combines the hint (typically a list name) with a random
@@ -146,7 +150,7 @@ func makeWorkspace(root, hint string) (string, error) {
 	// os.MkdirTemp generates a random suffix and retries on
 	// collision, which is exactly what we want here: the caller
 	// does not have to think about uniqueness.
-	dir, err := os.MkdirTemp(root, prefix+"-")
+	dir, err := os.MkdirTemp(root, WorkspacePrefix+prefix+"-")
 	if err != nil {
 		return "", fmt.Errorf("scratch: mkdtemp in %s: %w", root, err)
 	}

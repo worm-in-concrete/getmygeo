@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"getmygeo/internal/logging"
+	"getmygeo/internal/sandbox"
 	"getmygeo/internal/uci"
 )
 
@@ -188,6 +189,9 @@ func (b *Broker) handleRequest(req Request) Response {
 		}
 		return Response{OK: true, Hooks: b.runner.HookCount()}
 
+	case OpCheckFileInUse:
+		return b.handleCheckFileInUse(req)
+
 	default:
 		return Response{OK: false, Error: "unknown operation"}
 	}
@@ -231,6 +235,65 @@ func (b *Broker) handleOpenRoot(req Request) (Response, *os.File) {
 		return Response{OK: false, Error: err.Error()}, nil
 	}
 	return Response{OK: true}, dirFile
+}
+
+func (b *Broker) handleCheckFileInUse(req Request) Response {
+	if req.Category != "output" && req.Category != "configs" {
+		return Response{OK: false, Error: fmt.Sprintf("unsupported category %q", req.Category)}
+	}
+	if err := validatePathField("path", req.Path); err != nil {
+		return Response{OK: false, Error: err.Error()}
+	}
+	cleaned := filepath.Clean(req.Path)
+
+	b.cfgMu.Lock()
+	cfg, err := uci.Load(b.configPath)
+	b.cfgMu.Unlock()
+	if err != nil {
+		return Response{OK: false, Error: fmt.Sprintf("load config: %v", err)}
+	}
+
+	allowed, ok := allowedRootsForCategory(cfg, req.Category)
+	if !ok {
+		return Response{OK: false, Error: fmt.Sprintf("unknown category %q", req.Category)}
+	}
+	rootDir, rel, matched := matchSandboxRelativePath(allowed, cleaned)
+	if !matched {
+		return Response{OK: false, Error: fmt.Sprintf("path %s not configured in %s roots", cleaned, req.Category)}
+	}
+
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Response{OK: true, InUse: false}
+		}
+		return Response{OK: false, Error: fmt.Sprintf("open root %s: %v", rootDir, err)}
+	}
+	defer root.Close()
+
+	holder, err := sandbox.CheckRootFileInUse(root, filepath.ToSlash(rel))
+	if err != nil {
+		return Response{OK: false, Error: err.Error()}
+	}
+	if holder != nil {
+		return Response{OK: true, InUse: true, Holder: holder.String()}
+	}
+	return Response{OK: true, InUse: false}
+}
+
+func matchSandboxRelativePath(roots []string, cleaned string) (rootDir, rel string, ok bool) {
+	for _, r := range roots {
+		if r == "" {
+			continue
+		}
+		cr := filepath.Clean(r)
+		rrel, err := filepath.Rel(cr, cleaned)
+		if err != nil || rrel == "." || rrel == ".." || strings.HasPrefix(rrel, ".."+string(os.PathSeparator)) {
+			continue
+		}
+		return cr, rrel, true
+	}
+	return "", "", false
 }
 
 func allowedRootsForCategory(cfg *uci.Config, category string) ([]string, bool) {
@@ -543,6 +606,24 @@ func (c *ChildClient) MutateConfig(ctx context.Context, mut uci.ConfigMutation) 
 		return fmt.Errorf("broker config.mutate: %s", resp.Error)
 	}
 	return nil
+}
+
+// CheckFileInUse asks the root broker to inspect open file descriptors and
+// memory mappings across all accessible processes (including root-owned VPN
+// cores) for the given output/configs file path.
+func (c *ChildClient) CheckFileInUse(ctx context.Context, category, path string) (holder string, inUse bool, err error) {
+	resp, err := c.call(ctx, Request{
+		Op:       OpCheckFileInUse,
+		Category: category,
+		Path:     path,
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if !resp.OK {
+		return "", false, fmt.Errorf("broker sandbox.check_in_use: %s", resp.Error)
+	}
+	return resp.Holder, resp.InUse, nil
 }
 
 // OpenRoot asks the root broker to open a configured sandbox directory and

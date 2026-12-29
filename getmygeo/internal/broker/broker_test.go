@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -413,6 +414,70 @@ func TestBroker_ConfigMutateIPC(t *testing.T) {
 		Name: "vpn",
 	}); err != nil {
 		t.Fatalf("group.delete: %v", err)
+	}
+
+	cancel()
+	_ = client.Close()
+	if err := <-done; err != nil {
+		t.Fatalf("ServeIPC err = %v", err)
+	}
+}
+
+func TestBroker_CheckFileInUse(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux proc holder detection")
+	}
+	tmp := t.TempDir()
+	outDir := filepath.Join(tmp, "output")
+	if err := os.MkdirAll(outDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(tmp, "getmygeo")
+	if err := os.WriteFile(cfgPath, []byte("config sandbox 'limits'\n\toption path_output_dir '"+outDir+"'\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(outDir, "sample.dat")
+	if err := os.WriteFile(target, []byte("data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+
+	brk := New(Options{ConfigPath: cfgPath, User: "nobody"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- brk.ServeIPC(ctx, a) }()
+
+	client := NewChildClient(b)
+	f, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, inUse, err := client.CheckFileInUse(ctx, "output", target)
+	if err != nil {
+		_ = f.Close()
+		t.Fatalf("CheckFileInUse: %v", err)
+	}
+	if !inUse || holder == "" {
+		_ = f.Close()
+		t.Fatalf("expected inUse=true with holder, got inUse=%v holder=%q", inUse, holder)
+	}
+	_ = f.Close()
+
+	holder, inUse, err = client.CheckFileInUse(ctx, "output", target)
+	if err != nil {
+		t.Fatalf("CheckFileInUse after close: %v", err)
+	}
+	if inUse {
+		t.Fatalf("expected inUse=false after close, got holder=%q", holder)
+	}
+
+	// Reject unconfigured directory outside sandbox output/configs.
+	if _, _, err := client.CheckFileInUse(ctx, "output", "/etc/passwd"); err == nil {
+		t.Fatalf("expected CheckFileInUse outside output root to fail")
 	}
 
 	cancel()

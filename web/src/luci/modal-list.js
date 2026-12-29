@@ -532,7 +532,7 @@ function open(listOrNull, options) {
 
         afterSave: function (data) {
             if (typeof opts.onChanged === 'function') {
-                opts.onChanged(data && data.list);
+                opts.onChanged(data && data.list, data);
             }
         },
 

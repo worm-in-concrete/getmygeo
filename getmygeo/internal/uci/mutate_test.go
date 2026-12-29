@@ -277,3 +277,38 @@ func TestHooksSyncOnRenameAndRemove(t *testing.T) {
 		t.Fatalf("hook groups after group remove = %v", c.Hooks[0].Groups)
 	}
 }
+
+func TestListTargetOverlapAndDotNames(t *testing.T) {
+	c := newConfig()
+	for _, bad := range []string{".", ".."} {
+		if ValidListName(bad) {
+			t.Errorf("ValidListName(%q) = true, want false", bad)
+		}
+		if err := c.AddList(&List{Name: bad, URL: "https://x"}); err == nil {
+			t.Errorf("AddList(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	if err := c.AddList(&List{Name: "alpha", URL: "https://a", OutType: "dat"}); err != nil {
+		t.Fatalf("add alpha: %v", err)
+	}
+	// alpha (implicit .dat) collides with explicit alpha.dat (dat).
+	if err := c.AddList(&List{Name: "alpha.dat", URL: "https://b", OutType: "dat"}); err == nil {
+		t.Fatalf("expected target overlap error for alpha vs alpha.dat")
+	}
+	// Unset OutType defaults to dat too and collides with alpha.
+	if err := c.AddList(&List{Name: "alpha.dat", URL: "https://b"}); err == nil {
+		t.Fatalf("expected target overlap error for implicit dat vs alpha")
+	}
+	// Different name produces distinct file and succeeds.
+	if err := c.AddList(&List{Name: "beta", URL: "https://b", OutType: "dat"}); err != nil {
+		t.Fatalf("add beta: %v", err)
+	}
+	// ReplaceList cannot steer beta onto alpha's target path.
+	if err := c.ReplaceList("beta", &List{Name: "beta", URL: "https://b", OutType: "dat", Path: ""}); err != nil {
+		t.Fatalf("self replace failed: %v", err)
+	}
+	if err := c.ReplaceList("beta", &List{Name: "alpha.dat", URL: "https://b", OutType: "dat"}); err == nil {
+		t.Fatalf("expected ReplaceList target overlap error")
+	}
+}

@@ -23,12 +23,13 @@ const MaxActiveRuns = 64
 
 // IPC operations supported over the broker/child socketpair.
 const (
-	OpPing         = "ping"
-	OpHookTrigger  = "hook.trigger"
-	OpHookSync     = "hook.sync"
-	OpReload       = "reload"
-	OpConfigMutate = "config.mutate"
-	OpOpenRoot     = "sandbox.open_root"
+	OpPing           = "ping"
+	OpHookTrigger    = "hook.trigger"
+	OpHookSync       = "hook.sync"
+	OpReload         = "reload"
+	OpConfigMutate   = "config.mutate"
+	OpOpenRoot       = "sandbox.open_root"
+	OpCheckFileInUse = "sandbox.check_in_use"
 )
 
 // ActiveRun identifies one in-flight list update used by the broker to hold
@@ -59,6 +60,8 @@ type Response struct {
 	Error     string `json:"error,omitempty"`
 	Triggered int    `json:"triggered,omitempty"`
 	Hooks     int    `json:"hooks,omitempty"`
+	InUse     bool   `json:"in_use,omitempty"`
+	Holder    string `json:"holder,omitempty"`
 }
 
 // ErrFrameTooLarge is returned when an IPC message exceeds MaxFrameSize.

@@ -2,6 +2,8 @@ package list
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -9,6 +11,7 @@ import (
 	"getmygeo/internal/logging"
 	"getmygeo/internal/orch"
 	"getmygeo/internal/protocol/wireframe"
+	"getmygeo/internal/state"
 	"getmygeo/internal/uci"
 )
 
@@ -449,13 +452,47 @@ func (h *Handlers) applyList(
 	p SetPayload,
 	isCreate bool,
 ) wireframe.Response {
-	var oldTarget, oldOutType string
+	var (
+		oldInfo  app.ListInfo
+		haveOld  bool
+		allLists []app.ListInfo
+	)
 	if !isCreate {
-		for _, l := range h.app.Config.Lists() {
+		allLists = h.app.Config.Lists()
+		for _, l := range allLists {
 			if l.Name == p.Name {
-				oldTarget = l.Target
-				oldOutType = l.OutType
+				oldInfo = l
+				haveOld = true
 				break
+			}
+		}
+		if haveOld {
+			if fi, ok := h.app.Files.FileFor(p.Name); ok {
+				oldInfo.Exists = true
+				oldInfo.Mtime = fi.Mtime
+				oldInfo.Size = fi.Size
+			}
+		}
+	}
+
+	var outDirs, cfgDirs []string
+	if p.OutType == "srs" {
+		cfgDirs = h.app.SandboxRoots("srs")
+	} else {
+		outDirs = h.app.SandboxRoots(p.OutType)
+	}
+	plannedTarget := uci.ResolveTargetPath(p.Name, p.OutType, p.Path, outDirs, cfgDirs)
+	targetMoved := haveOld && oldInfo.Target != "" &&
+		(uci.CanonicalTargetPath(oldInfo.Target) != uci.CanonicalTargetPath(plannedTarget) ||
+			(oldInfo.OutType == "srs") != (p.OutType == "srs"))
+
+	if targetMoved {
+		if h.app.Orch != nil && h.app.Orch.IsListActive(p.Name) {
+			return wireframe.NewErrorf("list %q is currently updating; wait for it to finish before changing output target", p.Name)
+		}
+		if !listsReferenceTarget(allLists, p.Name, oldInfo.OutType, oldInfo.Target) {
+			if err := h.app.CheckTargetNotInUse(ctx, oldInfo.OutType, oldInfo.Target); err != nil {
+				return wireframe.NewError(err)
 			}
 		}
 	}
@@ -499,9 +536,18 @@ func (h *Handlers) applyList(
 		return wireframe.NewError(err)
 	}
 
+	var staleRemoveErr error
 	if !isCreate {
 		h.app.RemoveInspectIndex(p.Name)
-		h.cleanupStaleTarget(ctx, newCfg, p.Name, oldOutType, oldTarget)
+		staleRemoveErr = h.cleanupStaleTarget(ctx, newCfg, p.Name, oldInfo.OutType, oldInfo.Target)
+	}
+
+	info := h.buildListInfo(newCfg, p.Name)
+	shouldRebuild := info.Enabled && (isCreate || !haveOld || !oldInfo.Enabled || !oldInfo.Exists || buildSettingsChanged(oldInfo, info))
+
+	if shouldRebuild {
+		h.clearCachedValidators(ctx, p.Name)
+		info = h.buildListInfo(newCfg, p.Name)
 	}
 
 	op := "set"
@@ -510,31 +556,65 @@ func (h *Handlers) applyList(
 	}
 	h.reload(ctx, op, p.Name)
 
-	info := h.buildListInfo(newCfg, p.Name)
+	var updateStatus string
+	if shouldRebuild && h.app.Orch != nil {
+		updateStatus = h.app.Orch.UpdateWithOptions(caller, p.Name, orch.UpdateOptions{Force: true})
+	}
+
+	if staleRemoveErr != nil {
+		logging.L.WarnContext(ctx, "list: applied config but stale target removal failed",
+			"name", p.Name, "rebuild", updateStatus, "err", staleRemoveErr)
+		return wireframe.NewErrorf("config saved, but %v", staleRemoveErr)
+	}
 
 	logging.L.InfoContext(ctx, "list: applied",
 		"name", p.Name,
 		"create", isCreate,
 		"group", p.Group,
+		"rebuild", updateStatus,
 		"caller", caller.String(),
 	)
 
-	return wireframe.NewData(SetResponse{List: info})
+	return wireframe.NewData(SetResponse{
+		List:         info,
+		UpdateStatus: updateStatus,
+	})
 }
 
 // ─────────────────────────────────────────────────────────────────────────
 //  list.delete
 // ─────────────────────────────────────────────────────────────────────────
 
-// remove deletes a list. The target file on disk is not
-// touched: deleting a config entry and deleting its output
-// are different operations with different consequences.
+// remove deletes a list configuration and performs a soft removal of its
+// compiled target file on disk (refusing deletion if another process holds
+// the file open).
 func (h *Handlers) remove(
 	ctx context.Context,
 	caller wireframe.Caller,
 	p DeletePayload,
 ) wireframe.Response {
-	_, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
+	allLists := h.app.Config.Lists()
+	var oldTarget, oldOutType string
+	for _, l := range allLists {
+		if l.Name == p.Name {
+			oldTarget = l.Target
+			oldOutType = l.OutType
+			break
+		}
+	}
+
+	if h.app.Orch != nil && h.app.Orch.IsListActive(p.Name) {
+		return wireframe.NewErrorf("list %q is currently updating; wait for it to finish before deleting", p.Name)
+	}
+	if oldTarget != "" && !listsReferenceTarget(allLists, p.Name, oldOutType, oldTarget) {
+		if err := h.app.CheckTargetNotInUse(ctx, oldOutType, oldTarget); err != nil {
+			logging.L.WarnContext(ctx, "list: delete refused, target in use",
+				"name", p.Name, "path", oldTarget, "err", err)
+			return wireframe.NewError(err)
+		}
+	}
+
+	newCfg, err := h.app.Config.ApplyMutation(uci.ConfigMutation{
 		Kind: uci.MutateListDelete,
 		Name: p.Name,
 	})
@@ -542,6 +622,11 @@ func (h *Handlers) remove(
 		logging.L.WarnContext(ctx, "list: delete failed",
 			"name", p.Name, "err", err)
 		return wireframe.NewError(err)
+	}
+
+	var rmErr error
+	if oldTarget != "" && !configReferencesTarget(newCfg, "", oldOutType, oldTarget) {
+		rmErr = h.app.RemoveTargetFileSoft(ctx, oldOutType, oldTarget)
 	}
 
 	if h.app.Orch != nil {
@@ -560,8 +645,15 @@ func (h *Handlers) remove(
 	h.app.RemoveInspectIndex(p.Name)
 	h.reload(ctx, "delete", p.Name)
 
+	if rmErr != nil {
+		logging.L.WarnContext(ctx, "list: target removal failed during delete",
+			"name", p.Name, "path", oldTarget, "err", rmErr)
+		return wireframe.NewError(rmErr)
+	}
+
 	logging.L.InfoContext(ctx, "list: deleted",
 		"name", p.Name,
+		"path", oldTarget,
 		"caller", caller.String(),
 	)
 
@@ -572,45 +664,131 @@ func (h *Handlers) remove(
 //  Helpers
 // ─────────────────────────────────────────────────────────────────────────
 
-// cleanupStaleTarget removes the previously compiled artifact when list.set
-// moves a list to a different target path or sandbox category (for example
-// changing output_type from "dat" to "srs"). It skips deletion when another
-// list still targets the same path.
+func listsReferenceTarget(lists []app.ListInfo, excludeName, outType, targetPath string) bool {
+	if targetPath == "" {
+		return false
+	}
+	wantCanon := uci.CanonicalTargetPath(targetPath)
+	wantSRS := outType == "srs"
+	for _, other := range lists {
+		if excludeName != "" && other.Name == excludeName {
+			continue
+		}
+		if (other.OutType == "srs") != wantSRS {
+			continue
+		}
+		if uci.CanonicalTargetPath(other.Target) == wantCanon {
+			return true
+		}
+	}
+	return false
+}
+
+func configReferencesTarget(cfg *uci.Config, excludeName, outType, targetPath string) bool {
+	if cfg == nil || targetPath == "" {
+		return false
+	}
+	wantCanon := uci.CanonicalTargetPath(targetPath)
+	wantSRS := outType == "srs"
+	for i := range cfg.Lists {
+		other := &cfg.Lists[i]
+		if excludeName != "" && other.Name == excludeName {
+			continue
+		}
+		if (other.OutType == "srs") != wantSRS {
+			continue
+		}
+		if uci.CanonicalTargetPath(other.TargetPath(cfg)) == wantCanon {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeOutType(outType string) string {
+	if outType == "" {
+		return "dat"
+	}
+	return outType
+}
+
+func buildSettingsChanged(oldInfo, newInfo app.ListInfo) bool {
+	return oldInfo.Type != newInfo.Type ||
+		normalizeOutType(oldInfo.OutType) != normalizeOutType(newInfo.OutType) ||
+		oldInfo.URL != newInfo.URL ||
+		!slices.Equal(oldInfo.Sources, newInfo.Sources) ||
+		oldInfo.Tag != newInfo.Tag ||
+		oldInfo.SelectTag != newInfo.SelectTag ||
+		!slices.Equal(oldInfo.AttrFilter, newInfo.AttrFilter) ||
+		!slices.Equal(oldInfo.Include, newInfo.Include) ||
+		!slices.Equal(oldInfo.Exclude, newInfo.Exclude) ||
+		oldInfo.Aggregate != newInfo.Aggregate ||
+		oldInfo.SplitMode != newInfo.SplitMode ||
+		oldInfo.FormatVersion != newInfo.FormatVersion ||
+		oldInfo.FormatTarget != newInfo.FormatTarget ||
+		oldInfo.Proxy != newInfo.Proxy ||
+		oldInfo.UserAgent != newInfo.UserAgent ||
+		!slices.Equal(oldInfo.Headers, newInfo.Headers) ||
+		uci.CanonicalTargetPath(oldInfo.Target) != uci.CanonicalTargetPath(newInfo.Target)
+}
+
+func (h *Handlers) clearCachedValidators(ctx context.Context, name string) {
+	if h.app.Orch == nil || name == "" {
+		return
+	}
+	ms := h.app.Orch.MetaStore()
+	if ms == nil {
+		return
+	}
+	if _, ok := ms.Get(name); !ok {
+		return
+	}
+	ms.Update(name, func(e *state.Entry) {
+		e.ETag = ""
+		e.LastModified = ""
+		e.SourceValidators = nil
+		e.NotModified = false
+	})
+	_ = h.app.Orch.WithEnvironment(func(env *orch.Environment) error {
+		if err := ms.Save(env.Sandbox); err != nil {
+			logging.L.WarnContext(ctx, "list: state save failed after validator reset",
+				"name", name, "err", err)
+		}
+		return nil
+	})
+}
+
+// cleanupStaleTarget removes the previously compiled artifact softly when
+// list.set moves a list to a different target path or sandbox category.
 func (h *Handlers) cleanupStaleTarget(
 	ctx context.Context,
 	newCfg *uci.Config,
 	name, oldOutType, oldTarget string,
-) {
+) error {
 	nl := newCfg.FindList(name)
 	if nl == nil || oldTarget == "" {
-		return
+		return nil
 	}
 	newTarget := nl.TargetPath(newCfg)
 	oldIsSRS := oldOutType == "srs"
 	newIsSRS := nl.OutType == "srs"
-	if oldTarget == newTarget && oldIsSRS == newIsSRS {
-		return
+	if uci.CanonicalTargetPath(oldTarget) == uci.CanonicalTargetPath(newTarget) && oldIsSRS == newIsSRS {
+		return nil
 	}
 
-	for i := range newCfg.Lists {
-		other := &newCfg.Lists[i]
-		if other.Name == name {
-			continue
-		}
-		if other.TargetPath(newCfg) == oldTarget && (other.OutType == "srs") == oldIsSRS {
-			logging.L.DebugContext(ctx, "list: keeping old target still referenced by another list",
-				"list", name, "other", other.Name, "path", oldTarget)
-			return
-		}
+	if configReferencesTarget(newCfg, name, oldOutType, oldTarget) {
+		logging.L.DebugContext(ctx, "list: keeping old target still referenced by another list",
+			"list", name, "path", oldTarget)
+		return nil
 	}
 
-	if err := h.app.RemoveTargetFile(oldOutType, oldTarget); err != nil {
+	if err := h.app.RemoveTargetFileSoft(ctx, oldOutType, oldTarget); err != nil {
 		logging.L.WarnContext(ctx, "list: stale target remove failed",
 			"list", name, "path", oldTarget, "err", err)
-	} else {
-		logging.L.InfoContext(ctx, "list: removed stale target",
-			"list", name, "old_path", oldTarget, "new_path", newTarget)
+		return fmt.Errorf("remove old target %s: %w", oldTarget, err)
 	}
+	logging.L.InfoContext(ctx, "list: removed stale target",
+		"list", name, "old_path", oldTarget, "new_path", newTarget)
 
 	if h.app.Orch != nil {
 		if ms := h.app.Orch.MetaStore(); ms != nil {
@@ -624,11 +802,10 @@ func (h *Handlers) cleanupStaleTarget(
 			})
 		}
 	}
+	return nil
 }
 
-// reload запускает перечитывание конфига демоном. Ошибка
-// логируется, но не возвращается: запись уже на диске,
-// повторный вызов не поможет.
+// reload запускает перечитывание конфига демоном.
 func (h *Handlers) reload(ctx context.Context, op, name string) {
 	if h.app.ReloadFn == nil {
 		return

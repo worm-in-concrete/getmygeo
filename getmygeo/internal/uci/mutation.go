@@ -71,6 +71,9 @@ func ApplyMutation(cfg *Config, mut ConfigMutation) error {
 			return fmt.Errorf("list payload is required")
 		}
 		newList := listFromFields(mut.List)
+		if newList.OutType == "" {
+			newList.OutType = "dat"
+		}
 		if err := ValidateSandboxPath(cfg, newList.OutType, newList.Path); err != nil {
 			return err
 		}
