@@ -237,7 +237,6 @@ func (b *Broker) handleOpenRoot(req Request) (Response, *os.File) {
 	return Response{OK: true}, dirFile
 }
 
-
 func (b *Broker) handleCheckFileInUse(req Request) Response {
 	if req.Category != "output" && req.Category != "configs" {
 		return Response{OK: false, Error: fmt.Sprintf("unsupported category %q", req.Category)}
@@ -609,10 +608,6 @@ func (c *ChildClient) MutateConfig(ctx context.Context, mut uci.ConfigMutation) 
 	return nil
 }
 
-// OpenRoot asks the root broker to open a configured sandbox directory and
-// return its directory descriptor over SCM_RIGHTS. The broker validates that
-// path is listed under category in its own trusted UCI config.
-
 // CheckFileInUse asks the root broker to inspect open file descriptors and
 // memory mappings across all accessible processes (including root-owned VPN
 // cores) for the given output/configs file path.
@@ -631,6 +626,9 @@ func (c *ChildClient) CheckFileInUse(ctx context.Context, category, path string)
 	return resp.Holder, resp.InUse, nil
 }
 
+// OpenRoot asks the root broker to open a configured sandbox directory and
+// return its directory descriptor over SCM_RIGHTS. The broker validates that
+// path is listed under category in its own trusted UCI config.
 func (c *ChildClient) OpenRoot(ctx context.Context, category, path string) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

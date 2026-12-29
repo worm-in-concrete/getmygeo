@@ -187,7 +187,6 @@ func (o *Orch) HookTrigger() HookTrigger {
 	return o.hooks
 }
 
-
 // IsListActive reports whether name currently has an update run queued or
 // executing in the orchestrator.
 func (o *Orch) IsListActive(name string) bool {
