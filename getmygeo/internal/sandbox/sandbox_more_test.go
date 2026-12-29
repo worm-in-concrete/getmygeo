@@ -258,27 +258,40 @@ func TestNewWithOpener_ErrorClosesOpenedRoots(t *testing.T) {
 	base := t.TempDir()
 	r1 := filepath.Join(base, "r1")
 	r2 := filepath.Join(base, "r2")
-	if err := os.MkdirAll(r1, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(r2, 0755); err != nil {
-		t.Fatal(err)
+	r3 := filepath.Join(base, "r3")
+	for _, dir := range []string{r1, r2, r3} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	sentinel := errors.New("boom")
-	calls := 0
-	sb, err := NewWithOpener(Roots{Tmp: []string{r1, r2}}, func(cat Category, path string) (*os.Root, error) {
-		calls++
-		if calls == 2 {
+	var opened []*os.Root
+	sb, err := NewWithOpener(Roots{Tmp: []string{r1, r2}, Output: []string{r3}}, func(cat Category, path string) (*os.Root, error) {
+		if len(opened) == 2 {
 			return nil, sentinel
 		}
-		return os.OpenRoot(path)
+		root, openErr := os.OpenRoot(path)
+		if openErr != nil {
+			return nil, openErr
+		}
+		opened = append(opened, root)
+		return root, nil
 	})
 	if sb != nil {
 		t.Fatal("expected nil Sandbox on opener error")
 	}
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("expected sentinel error, got %v", err)
+	}
+	if len(opened) != 2 {
+		t.Fatalf("expected 2 opened roots before failure, got %d", len(opened))
+	}
+	for i, root := range opened {
+		if _, statErr := root.Stat("."); !errors.Is(statErr, os.ErrClosed) {
+			_ = root.Close()
+			t.Fatalf("opened[%d] was not closed on rollback: Stat err=%v", i, statErr)
+		}
 	}
 }
 

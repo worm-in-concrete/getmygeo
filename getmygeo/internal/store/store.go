@@ -84,6 +84,11 @@ type Store[T any] struct {
 	// the lock; this guarantees no lost wakeups.
 	notify chan struct{}
 
+	// waitHook, if non-nil, is called right after Wait unlocks mu
+	// with empty results and before blocking in select. Used in tests
+	// for deterministic wakeup checks.
+	waitHook func()
+
 	mu sync.Mutex
 }
 
@@ -192,10 +197,14 @@ func (s *Store[T]) Wait(ctx context.Context, sessionID uint64, timeout time.Dura
 		// that observed the empty result. This closes the window
 		// between checking for entries and starting to wait.
 		ch := s.notify
+		hook := s.waitHook
 		s.mu.Unlock()
 
 		if hasEntries {
 			return res
+		}
+		if hook != nil {
+			hook()
 		}
 
 		select {

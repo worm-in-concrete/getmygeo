@@ -124,22 +124,55 @@ func TestStore_ForgetAndWaitWakeup(t *testing.T) {
 		t.Fatal("Wait returned far earlier than timeout")
 	}
 
-	// Context cancellation unblocks Wait promptly.
+	setWaitHook := func() <-chan struct{} {
+		ch := make(chan struct{}, 1)
+		s.mu.Lock()
+		s.waitHook = func() {
+			select {
+			case ch <- struct{}{}:
+			default:
+			}
+		}
+		s.mu.Unlock()
+		return ch
+	}
+	t.Cleanup(func() {
+		s.mu.Lock()
+		s.waitHook = nil
+		s.mu.Unlock()
+	})
+
+	// Context cancellation unblocks a waiting Wait call.
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waitEntered := setWaitHook()
+	cancelCh := make(chan Result[string], 1)
 	go func() {
-		time.Sleep(15 * time.Millisecond)
-		cancel()
+		cancelCh <- s.Wait(ctx, 1, 5*time.Second)
 	}()
-	if res := s.Wait(ctx, 1, 5*time.Second); len(res.Entries) != 0 {
+	<-waitEntered
+	select {
+	case res := <-cancelCh:
+		t.Fatalf("Wait returned before ctx cancel: %+v", res)
+	default:
+	}
+	cancel()
+	if res := <-cancelCh; len(res.Entries) != 0 {
 		t.Fatalf("cancelled Wait expected empty, got %+v", res)
 	}
 
-	// Append wakes Wait immediately.
+	// Append wakes a waiting Wait call and delivers the new entry.
+	waitEntered = setWaitHook()
 	resCh := make(chan Result[string], 1)
 	go func() {
 		resCh <- s.Wait(context.Background(), 1, 5*time.Second)
 	}()
-	time.Sleep(15 * time.Millisecond)
+	<-waitEntered
+	select {
+	case res := <-resCh:
+		t.Fatalf("Wait returned before Append: %+v", res)
+	default:
+	}
 	s.Append("woken")
 	res := <-resCh
 	if res.NewSession || !reflect.DeepEqual(res.Entries, []string{"woken"}) {
