@@ -10,13 +10,14 @@ import (
 func TestCleanOrphans_TmpAtomicAndSidecars(t *testing.T) {
 	base := t.TempDir()
 	dedicatedTmp := filepath.Join(base, "getmygeo-tmp")
+	dedicatedNestedTmp := filepath.Join(base, "getmygeo", "tmp")
 	sharedTmp := filepath.Join(base, "shared-tmp")
 	outDir := filepath.Join(base, "output")
 	cfgDir := filepath.Join(base, "configs")
 	stateDir := filepath.Join(base, "state")
 
 	sb, err := New(Roots{
-		Tmp:     []string{dedicatedTmp, sharedTmp},
+		Tmp:     []string{dedicatedTmp, dedicatedNestedTmp, sharedTmp},
 		Output:  []string{outDir},
 		Configs: []string{cfgDir},
 		State:   []string{stateDir},
@@ -26,8 +27,12 @@ func TestCleanOrphans_TmpAtomicAndSidecars(t *testing.T) {
 	}
 	defer sb.Close()
 
-	// Dedicated tmp clears all orphaned entries; shared tmp clears only gmg-ws-* and *.gmg.tmp.
+	// Dedicated tmp (including .../getmygeo/tmp) clears all orphaned entries;
+	// shared tmp clears only gmg-ws-* and *.gmg.tmp.
 	if err := os.MkdirAll(filepath.Join(dedicatedTmp, "legacy-dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dedicatedNestedTmp, "nested-legacy"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dedicatedTmp, "legacy-dir", "part"), []byte("x"), 0644); err != nil {
@@ -72,8 +77,8 @@ func TestCleanOrphans_TmpAtomicAndSidecars(t *testing.T) {
 	rep := sb.CleanOrphans(map[string]bool{
 		"1111222233334444.idx": true,
 	})
-	if rep.TmpRemoved != 2 {
-		t.Fatalf("TmpRemoved = %d, want 2", rep.TmpRemoved)
+	if rep.TmpRemoved != 3 {
+		t.Fatalf("TmpRemoved = %d, want 3", rep.TmpRemoved)
 	}
 	if rep.AtomicRemoved != 2 {
 		t.Fatalf("AtomicRemoved = %d, want 2", rep.AtomicRemoved)

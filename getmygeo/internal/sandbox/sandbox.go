@@ -912,8 +912,13 @@ func (s *Sandbox) CleanOrphans(validInspectSidecars map[string]bool) CleanReport
 }
 
 func isDedicatedTmpRoot(path string) bool {
-	base := strings.ToLower(filepath.Base(filepath.Clean(path)))
-	return strings.Contains(base, "getmygeo")
+	cleaned := filepath.Clean(path)
+	base := strings.ToLower(filepath.Base(cleaned))
+	if strings.Contains(base, "getmygeo") {
+		return true
+	}
+	parentBase := strings.ToLower(filepath.Base(filepath.Dir(cleaned)))
+	return base == "tmp" && strings.Contains(parentBase, "getmygeo")
 }
 
 func cleanTmpRoot(root *os.Root, dedicated bool) int {

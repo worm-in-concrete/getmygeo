@@ -158,6 +158,9 @@ export function createApp({ root, api, actions }) {
             engine.handleBatch(events);
             if (!Array.isArray(events)) return;
             for (var i = 0; i < events.length; i++) {
+                if (typeof actions.onEvent === 'function') {
+                    actions.onEvent(events[i]);
+                }
                 if (shouldRefreshMeta(events[i])) {
                     refreshListMeta(events[i].payload.name);
                 }
@@ -339,9 +342,6 @@ export function createApp({ root, api, actions }) {
     function trackUpdate(name) {
         if (!name) return;
         var payload = { name: name };
-        if (tasks.match('list.update', payload)) {
-            return;
-        }
         var targets = adapter.sink.match('list.update', payload);
         var btn = null;
         for (var i = 0; i < targets.length; i++) {
@@ -351,6 +351,11 @@ export function createApp({ root, api, actions }) {
                 cand.classList.add('gmg-btn--pending');
                 break;
             }
+        }
+        var existing = tasks.match('list.update', payload);
+        if (existing) {
+            if (btn) existing.el = btn;
+            return;
         }
         var task = tasks.create('list.update', payload, function (t, event) {
             var isPipelineDone = event.state === 'success' &&
@@ -403,6 +408,7 @@ export function createApp({ root, api, actions }) {
 
         stop: stopApp,
 
+        rebuild: function () { adapter.rebuild(); },
         trackUpdate: trackUpdate,
         tasks: tasks,
         adapter: adapter,

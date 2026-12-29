@@ -453,11 +453,13 @@ func (h *Handlers) applyList(
 	isCreate bool,
 ) wireframe.Response {
 	var (
-		oldInfo app.ListInfo
-		haveOld bool
+		oldInfo  app.ListInfo
+		haveOld  bool
+		allLists []app.ListInfo
 	)
 	if !isCreate {
-		for _, l := range h.app.Config.Lists() {
+		allLists = h.app.Config.Lists()
+		for _, l := range allLists {
 			if l.Name == p.Name {
 				oldInfo = l
 				haveOld = true
@@ -488,8 +490,10 @@ func (h *Handlers) applyList(
 		if h.app.Orch != nil && h.app.Orch.IsListActive(p.Name) {
 			return wireframe.NewErrorf("list %q is currently updating; wait for it to finish before changing output target", p.Name)
 		}
-		if err := h.app.CheckTargetNotInUse(ctx, oldInfo.OutType, oldInfo.Target); err != nil {
-			return wireframe.NewError(err)
+		if !listsReferenceTarget(allLists, p.Name, oldInfo.OutType, oldInfo.Target) {
+			if err := h.app.CheckTargetNotInUse(ctx, oldInfo.OutType, oldInfo.Target); err != nil {
+				return wireframe.NewError(err)
+			}
 		}
 	}
 
@@ -541,7 +545,7 @@ func (h *Handlers) applyList(
 	info := h.buildListInfo(newCfg, p.Name)
 	shouldRebuild := info.Enabled && (isCreate || !haveOld || !oldInfo.Enabled || !oldInfo.Exists || buildSettingsChanged(oldInfo, info))
 
-	if shouldRebuild && staleRemoveErr == nil {
+	if shouldRebuild {
 		h.clearCachedValidators(ctx, p.Name)
 		info = h.buildListInfo(newCfg, p.Name)
 	}
@@ -552,15 +556,15 @@ func (h *Handlers) applyList(
 	}
 	h.reload(ctx, op, p.Name)
 
-	if staleRemoveErr != nil {
-		logging.L.WarnContext(ctx, "list: applied config but stale target removal failed",
-			"name", p.Name, "err", staleRemoveErr)
-		return wireframe.NewError(staleRemoveErr)
-	}
-
 	var updateStatus string
 	if shouldRebuild && h.app.Orch != nil {
 		updateStatus = h.app.Orch.UpdateWithOptions(caller, p.Name, orch.UpdateOptions{Force: true})
+	}
+
+	if staleRemoveErr != nil {
+		logging.L.WarnContext(ctx, "list: applied config but stale target removal failed",
+			"name", p.Name, "rebuild", updateStatus, "err", staleRemoveErr)
+		return wireframe.NewErrorf("config saved, but %v", staleRemoveErr)
 	}
 
 	logging.L.InfoContext(ctx, "list: applied",
@@ -589,8 +593,9 @@ func (h *Handlers) remove(
 	caller wireframe.Caller,
 	p DeletePayload,
 ) wireframe.Response {
+	allLists := h.app.Config.Lists()
 	var oldTarget, oldOutType string
-	for _, l := range h.app.Config.Lists() {
+	for _, l := range allLists {
 		if l.Name == p.Name {
 			oldTarget = l.Target
 			oldOutType = l.OutType
@@ -601,7 +606,7 @@ func (h *Handlers) remove(
 	if h.app.Orch != nil && h.app.Orch.IsListActive(p.Name) {
 		return wireframe.NewErrorf("list %q is currently updating; wait for it to finish before deleting", p.Name)
 	}
-	if oldTarget != "" {
+	if oldTarget != "" && !listsReferenceTarget(allLists, p.Name, oldOutType, oldTarget) {
 		if err := h.app.CheckTargetNotInUse(ctx, oldOutType, oldTarget); err != nil {
 			logging.L.WarnContext(ctx, "list: delete refused, target in use",
 				"name", p.Name, "path", oldTarget, "err", err)
@@ -658,6 +663,26 @@ func (h *Handlers) remove(
 // ─────────────────────────────────────────────────────────────────────────
 //  Helpers
 // ─────────────────────────────────────────────────────────────────────────
+
+func listsReferenceTarget(lists []app.ListInfo, excludeName, outType, targetPath string) bool {
+	if targetPath == "" {
+		return false
+	}
+	wantCanon := uci.CanonicalTargetPath(targetPath)
+	wantSRS := outType == "srs"
+	for _, other := range lists {
+		if excludeName != "" && other.Name == excludeName {
+			continue
+		}
+		if (other.OutType == "srs") != wantSRS {
+			continue
+		}
+		if uci.CanonicalTargetPath(other.Target) == wantCanon {
+			return true
+		}
+	}
+	return false
+}
 
 func configReferencesTarget(cfg *uci.Config, excludeName, outType, targetPath string) bool {
 	if cfg == nil || targetPath == "" {

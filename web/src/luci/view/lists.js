@@ -67,27 +67,31 @@ return view.extend({
 
             return api.call('list.all', {}).then(function (freshResp) {
                 var nextRoot = api.ui.renderListsPage(freshResp);
-                if (activeFilter === 'enabled' || activeFilter === 'disabled') {
-                    var btn = nextRoot.querySelector('[data-gmg-ui="filter"][data-gmg-payload-filter="' + activeFilter + '"]');
-                    if (btn) {
-                        nextRoot.classList.add('gmg-page--filter-' + activeFilter);
-                        nextRoot.setAttribute('data-gmg-filter', activeFilter);
-                        var items = nextRoot.querySelectorAll('[data-gmg-ui="filter"]');
-                        for (var i = 0; i < items.length; i++) {
-                            items[i].classList.remove('gmg-summary__item--active');
+                if (curRoot) {
+                    curRoot.classList.remove('gmg-page--filter-enabled', 'gmg-page--filter-disabled');
+                    curRoot.setAttribute('data-gmg-filter', 'all');
+                    while (curRoot.firstChild) {
+                        curRoot.removeChild(curRoot.firstChild);
+                    }
+                    while (nextRoot.firstChild) {
+                        curRoot.appendChild(nextRoot.firstChild);
+                    }
+                    if (activeFilter === 'enabled' || activeFilter === 'disabled') {
+                        var btn = curRoot.querySelector('[data-gmg-ui="filter"][data-gmg-payload-filter="' + activeFilter + '"]');
+                        if (btn) {
+                            curRoot.classList.add('gmg-page--filter-' + activeFilter);
+                            curRoot.setAttribute('data-gmg-filter', activeFilter);
+                            var items = curRoot.querySelectorAll('[data-gmg-ui="filter"]');
+                            for (var i = 0; i < items.length; i++) {
+                                items[i].classList.remove('gmg-summary__item--active');
+                            }
+                            btn.classList.add('gmg-summary__item--active');
                         }
-                        btn.classList.add('gmg-summary__item--active');
+                    }
+                    if (self._app && typeof self._app.rebuild === 'function') {
+                        self._app.rebuild();
                     }
                 }
-                if (self._app) {
-                    try { self._app.stop(); } catch (e) { /* ignore */ }
-                    self._app = null;
-                }
-                if (curRoot && curRoot.parentNode) {
-                    curRoot.replaceWith(nextRoot);
-                }
-                curRoot = nextRoot;
-                mountRoot(nextRoot);
                 if (savedList && savedList.name && saveData &&
                     (saveData.update_status === 'started' || saveData.update_status === 'already_running') &&
                     self._app && typeof self._app.trackUpdate === 'function') {
@@ -112,20 +116,19 @@ return view.extend({
                 }
             });
 
-            root.addEventListener('gmg:event', function (ev) {
-                var event = ev && ev.detail;
-                if (!event || event.task !== 'list.update' || event.state !== 'failure') {
-                    return;
-                }
-                var payload = event.payload || {};
-                if (payload.phase && payload.phase !== 'pipeline') {
-                    return;
-                }
-                var prefix = payload.name ? (payload.name + ': ') : '';
-                ui.addNotification(null, E('p', prefix + (payload.msg || _('Update failed'))), 'error');
-            });
-
             self._app = api.ui.boot(root, {
+                onEvent: function (event) {
+                    if (!event || event.task !== 'list.update' || event.state !== 'failure') {
+                        return;
+                    }
+                    var payload = event.payload || {};
+                    if (payload.phase && payload.phase !== 'pipeline') {
+                        return;
+                    }
+                    var prefix = payload.name ? (payload.name + ': ') : '';
+                    ui.addNotification(null, E('p', prefix + (payload.msg || _('Update failed'))), 'error');
+                },
+
                 onEditList: function (payload) {
                     api.call('list.get', { name: payload.name })
                         .then(function (res) {

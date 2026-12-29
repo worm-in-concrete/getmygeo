@@ -119,7 +119,15 @@ export function createDomAdapter({ root, onClick, onUiAction }) {
         },
     };
 
-    return { sink, start, stop, setManifest };
+    function rebuildNow() {
+        if (rebuildTimer) {
+            clearTimeout(rebuildTimer);
+            rebuildTimer = null;
+        }
+        rebuildIndex();
+    }
+
+    return { sink, start, stop, setManifest, rebuild: rebuildNow };
 
     // ─── Клик ───────────────────────────────────────────────────
 

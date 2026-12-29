@@ -512,3 +512,46 @@ func TestSet_AutoRebuildsOnFilterChange(t *testing.T) {
 		t.Fatalf("expected UpdateStatus=started on select_tag edit, got %q", data.UpdateStatus)
 	}
 }
+
+func TestDelete_OverlappingTargetAllowedWhileHeldOpen(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux proc holder detection")
+	}
+	h, cfg, _, outDir, _ := setupListTest(t, []uci.List{
+		{
+			Name:    "shared",
+			URL:     "https://example.com/a.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+		{
+			Name:    "shared.dat",
+			URL:     "https://example.com/b.txt",
+			Enabled: false,
+			Type:    "ip",
+			OutType: "dat",
+		},
+	})
+
+	fp := filepath.Join(outDir, "shared.dat")
+	if err := os.WriteFile(fp, []byte("shared"), 0644); err != nil {
+		t.Fatalf("seed file: %v", err)
+	}
+	f, err := os.Open(fp)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer f.Close()
+
+	resp := h.remove(context.Background(), wireframe.Caller{}, DeletePayload{Name: "shared"})
+	if !resp.OK {
+		t.Fatalf("expected delete of overlapping list to succeed without removing shared file: %s", resp.Error)
+	}
+	if cfg.FindList("shared") != nil {
+		t.Fatalf("expected list shared to be removed from config")
+	}
+	if _, err := os.Stat(fp); err != nil {
+		t.Fatalf("expected shared artifact to remain on disk: %v", err)
+	}
+}
