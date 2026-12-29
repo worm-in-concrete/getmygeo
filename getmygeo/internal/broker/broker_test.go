@@ -451,7 +451,7 @@ func TestBroker_CheckFileInUse(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- brk.ServeIPC(ctx, a) }()
 
-	client := newChildClient(b)
+	client := NewChildClient(b)
 	f, err := os.Open(target)
 	if err != nil {
 		t.Fatal(err)
