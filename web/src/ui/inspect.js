@@ -417,6 +417,7 @@ export function renderPage(opts) {
     function renderSide() {
         renderSideTabs();
         sideBodyEl.textContent = '';
+        sideBodyEl.className = 'gmg-inspect-side__body' + (state.sideTab === 'preview' ? ' gmg-inspect-side__body--preview' : '');
 
         if (state.sideTab === 'preview') {
             if (!state.previewTag) {
