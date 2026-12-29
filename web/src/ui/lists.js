@@ -45,6 +45,39 @@ function copyTargetPath(text) {
     return Promise.resolve(fallbackCopyTarget(text));
 }
 
+function makeCopyIcon(kind) {
+    var ns = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '13');
+    svg.setAttribute('height', '13');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'gmg-tile__copy-icon');
+
+    if (kind === 'check') {
+        var poly = document.createElementNS(ns, 'polyline');
+        poly.setAttribute('points', '3.5 8.5 6.5 11.5 12.5 4.5');
+        svg.appendChild(poly);
+    } else {
+        var rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', '5.5');
+        rect.setAttribute('y', '5.5');
+        rect.setAttribute('width', '8');
+        rect.setAttribute('height', '8');
+        rect.setAttribute('rx', '1.5');
+        var path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', 'M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5');
+        svg.appendChild(rect);
+        svg.appendChild(path);
+    }
+    return svg;
+}
+
 function fallbackCopyTarget(text) {
     try {
         var ta = document.createElement('textarea');
@@ -118,6 +151,7 @@ function renderTile(list) {
                     'type': 'button',
                     'class': 'cbi-button gmg-btn gmg-tile__copy',
                     'title': _('Copy target path'),
+                    'aria-label': _('Copy target path'),
                     'disabled': !list.target ? 'disabled' : null,
                     'onclick': function (ev) {
                         var btn = ev.currentTarget;
@@ -126,16 +160,20 @@ function renderTile(list) {
                         copyTargetPath(path).then(function (ok) {
                             if (!ok) return;
                             if (btn._gmgCopyTimer) clearTimeout(btn._gmgCopyTimer);
-                            btn.textContent = _('Copied');
+                            btn.textContent = '';
+                            btn.appendChild(makeCopyIcon('check'));
+                            btn.setAttribute('title', _('Copied'));
                             btn.classList.add('gmg-tile__copy--ok');
                             btn._gmgCopyTimer = setTimeout(function () {
-                                btn.textContent = _('Copy');
+                                btn.textContent = '';
+                                btn.appendChild(makeCopyIcon('copy'));
+                                btn.setAttribute('title', _('Copy target path'));
                                 btn.classList.remove('gmg-tile__copy--ok');
                                 btn._gmgCopyTimer = null;
                             }, 1400);
                         });
                     },
-                }, _('Copy')),
+                }, [makeCopyIcon('copy')]),
             ]),
         ]),
         h('div', { 'class': 'gmg-tile__divider' }),

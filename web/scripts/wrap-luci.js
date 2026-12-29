@@ -73,10 +73,31 @@ for (const f of cssFiles) {
 }
 const cssHash = cssHasher.digest('hex').slice(0, 10);
 
+const buildHasher = crypto.createHash('sha256');
+buildHasher.update(bundle);
+buildHasher.update('\0');
+buildHasher.update(cssHash);
+buildHasher.update('\0');
+for (const sub of [
+    path.join(webRoot, 'src', 'luci'),
+    path.join(webRoot, 'src', 'luci', 'view'),
+]) {
+    if (!fs.existsSync(sub)) continue;
+    const jsFiles = fs.readdirSync(sub).filter((f) => f.endsWith('.js') && f !== 'api.src.js').sort();
+    for (const f of jsFiles) {
+        buildHasher.update(f);
+        buildHasher.update('\0');
+        buildHasher.update(fs.readFileSync(path.join(sub, f)));
+        buildHasher.update('\0');
+    }
+}
+const buildHash = buildHasher.digest('hex').slice(0, 10);
+
 const header = [
     "'require rpc';",
     "'require baseclass';",
     "var __gmgCssHash__ = '" + cssHash + "';",
+    "var __gmgBuildHash__ = '" + buildHash + "';",
 ].join('\n');
 
 // Футер. __luciFactory__ — это переменная, которую Webpack
@@ -124,6 +145,7 @@ if (!/\bvar\s+__luciFactory__\b/.test(bundle)) {
 
 fs.mkdirSync(outputDir, { recursive: true });
 fs.writeFileSync(outputPath, wrapped, 'utf8');
+fs.writeFileSync(path.join(outputDir, 'build-hash.txt'), buildHash + '\n', 'utf8');
 
 const lines = wrapped.split('\n').length;
 const bytes = Buffer.byteLength(wrapped, 'utf8');
