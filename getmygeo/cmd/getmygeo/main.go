@@ -514,11 +514,24 @@ func runDaemon() {
 
 	// Build the initial environment before anything else touches
 	// the sandbox. If this fails, no partial state is created.
+	if removed := uci.CleanTempFiles(configPath()); removed > 0 {
+		logging.L.Info("uci: removed orphaned temp config files", "count", removed)
+	}
+
 	env, err := buildEnvironment(cfg, brokerClient)
 	if err != nil {
 		logging.L.Error("fatal: cannot build environment", "err", err)
 		os.Exit(1)
 	}
+
+	validSidecars := make(map[string]bool, len(cfg.Lists))
+	for i := range cfg.Lists {
+		l := &cfg.Lists[i]
+		if l.OutType == "" || l.OutType == "dat" {
+			validSidecars[app.InspectSidecarFileName(l.Name)] = true
+		}
+	}
+	env.Sandbox.CleanOrphans(validSidecars)
 
 	ring := store.New[audit.Entry]()
 
@@ -551,6 +564,14 @@ func runDaemon() {
 		ReloadFn: func() error {
 			return reloadAll(configPath(), state, orchestrator, brokerClient, reloadHooks)
 		},
+		CheckFileInUseFn: func() func(context.Context, sandbox.Category, string) (string, bool, error) {
+			if brokerClient == nil {
+				return nil
+			}
+			return func(c context.Context, cat sandbox.Category, targetPath string) (string, bool, error) {
+				return brokerClient.CheckFileInUse(c, cat.String(), targetPath)
+			}
+		}(),
 		ShutdownFn: stop,
 
 		Build: app.BuildInfo{
@@ -665,6 +686,10 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config, logSink logging.Sink)
 				drainLogPipe(logR, rs)
 			}()
 		}
+	}
+
+	if removed := uci.CleanTempFiles(configPath()); removed > 0 {
+		logging.L.Info("broker: removed orphaned temp config files", "count", removed)
 	}
 
 	b := broker.New(broker.Options{
@@ -807,6 +832,10 @@ func reloadAll(path string, state *appState, o *orch.Orch, bc *broker.ChildClien
 	cfg, err := uci.Load(path)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if overlaps := cfg.FindTargetOverlaps(); len(overlaps) > 0 {
+		ov := overlaps[0]
+		return fmt.Errorf("target path %q overlaps between lists %q and %q", ov.Target, ov.First, ov.Second)
 	}
 
 	env, err := buildEnvironment(cfg, bc)
@@ -1281,6 +1310,12 @@ func runCheck() {
 	for _, r := range rows {
 		fmt.Printf("  [%s] %-*s type=%-*s out=%-*s every=%-*s -> %s\n",
 			r.state, nameW, r.name, typeW, r.typ, outW, r.out, whenW, r.when, r.target)
+	}
+	if overlaps := cfg.FindTargetOverlaps(); len(overlaps) > 0 {
+		checkFailed = true
+		for _, ov := range overlaps {
+			fmt.Printf("  FAIL  target overlap: %s (%s vs %s)\n", ov.Target, ov.First, ov.Second)
+		}
 	}
 
 	if checkFailed || hookFailed {

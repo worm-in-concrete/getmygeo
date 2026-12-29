@@ -336,6 +336,35 @@ export function createApp({ root, api, actions }) {
 
     // ─── Запуск ─────────────────────────────────────────────────
 
+    function trackUpdate(name) {
+        if (!name) return;
+        var payload = { name: name };
+        if (tasks.match('list.update', payload)) {
+            return;
+        }
+        var targets = adapter.sink.match('list.update', payload);
+        var btn = null;
+        for (var i = 0; i < targets.length; i++) {
+            var cand = targets[i].querySelector('[data-gmg-tag="update"]');
+            if (cand) {
+                btn = cand;
+                cand.classList.add('gmg-btn--pending');
+                break;
+            }
+        }
+        var task = tasks.create('list.update', payload, function (t, event) {
+            var isPipelineDone = event.state === 'success' &&
+                event.payload &&
+                event.payload.phase === 'pipeline';
+            if (event.state === 'failure' || isPipelineDone ||
+                (event.state === 'success' && event.payload && event.payload.phase === 'deploy')) {
+                tasks.remove(t);
+                if (t.el) t.el.classList.remove('gmg-btn--pending');
+            }
+        });
+        task.el = btn;
+    }
+
     return {
         start: function () {
             if (started) return;
@@ -374,6 +403,7 @@ export function createApp({ root, api, actions }) {
 
         stop: stopApp,
 
+        trackUpdate: trackUpdate,
         tasks: tasks,
         adapter: adapter,
     };

@@ -16,6 +16,7 @@ import (
 	"getmygeo/internal/converters/pipeline"
 	"getmygeo/internal/getmygeo/app"
 	"getmygeo/internal/logging"
+	"getmygeo/internal/orch"
 	"getmygeo/internal/protocol/wireframe"
 )
 
@@ -166,6 +167,16 @@ func (h *Handlers) check(
 	}
 	if h.app.Orch == nil {
 		resp.Warnings = append(resp.Warnings, "orchestrator not wired")
+	} else {
+		_ = h.app.Orch.WithEnvironment(func(env *orch.Environment) error {
+			for _, ov := range env.Config.FindTargetOverlaps() {
+				resp.Warnings = append(resp.Warnings, fmt.Sprintf(
+					"target path %q overlaps between lists %q and %q",
+					ov.Target, ov.First, ov.Second,
+				))
+			}
+			return nil
+		})
 	}
 
 	logging.L.DebugContext(ctx, "daemon: check",

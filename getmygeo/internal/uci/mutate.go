@@ -46,6 +46,9 @@ func (c *Config) AddList(l *List) error {
 	if err := ValidateList(l); err != nil {
 		return err
 	}
+	if other, target, conflict := c.FindTargetConflict(l, ""); conflict {
+		return fmt.Errorf("target path %q overlaps with list %q", target, other)
+	}
 	c.Lists = append(c.Lists, *l)
 	return nil
 }
@@ -77,6 +80,9 @@ func (c *Config) ReplaceList(oldName string, newList *List) error {
 	}
 	if err := ValidateList(newList); err != nil {
 		return err
+	}
+	if other, target, conflict := c.FindTargetConflict(newList, oldName); conflict {
+		return fmt.Errorf("target path %q overlaps with list %q", target, other)
 	}
 
 	c.Lists[i] = *newList
@@ -283,7 +289,7 @@ var (
 // тем, что в schema: буквы, цифры, точка, дефис,
 // подчёркивание; длина 1–64.
 func ValidListName(name string) bool {
-	if len(name) == 0 || len(name) > 64 {
+	if len(name) == 0 || len(name) > 64 || name == "." || name == ".." {
 		return false
 	}
 	for i := 0; i < len(name); i++ {

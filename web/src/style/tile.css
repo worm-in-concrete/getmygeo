@@ -181,3 +181,21 @@
     background: var(--gmg-color-ok-bg);
     opacity: 1;
 }
+
+.gmg-tile__live {
+    font-size: var(--gmg-font-xs);
+    line-height: 1.4;
+    padding: 4px 8px;
+    border-radius: var(--gmg-radius-sm);
+    overflow-wrap: anywhere;
+}
+
+.gmg-tile__live--active {
+    color: var(--gmg-color-info-fg);
+    background: var(--gmg-color-info-bg);
+}
+
+.gmg-tile__live--err {
+    color: var(--gmg-color-err-fg);
+    background: var(--gmg-color-err-bg);
+}

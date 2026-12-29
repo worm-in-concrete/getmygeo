@@ -99,6 +99,11 @@ func (c Category) String() string {
 // per-category arrays in Sandbox.
 const numCategories = 5
 
+// AtomicTempSuffix identifies temporary sibling files created by
+// WriteFileAtomic and WriteStreamAtomic so startup recovery can prune them
+// after an unclean shutdown without touching unrelated files.
+const AtomicTempSuffix = ".gmg.tmp"
+
 // Roots holds the configured directories for each category.
 //
 // A category with no paths is allowed: operations that target it
@@ -469,7 +474,7 @@ func (s *Sandbox) WriteFileAtomic(cat Category, path string, data []byte) error 
 		}
 	}
 
-	tmpRel := rel + ".tmp"
+	tmpRel := rel + AtomicTempSuffix
 	f, err := root.Create(tmpRel)
 	if err != nil {
 		logging.L.Error("sandbox: create temp failed",
@@ -588,7 +593,7 @@ func (s *Sandbox) WriteStreamAtomic(cat Category, path string, src io.Reader) (i
 		}
 	}
 
-	tmpRel := rel + ".tmp"
+	tmpRel := rel + AtomicTempSuffix
 	f, err := root.Create(tmpRel)
 	if err != nil {
 		logging.L.Error("sandbox: create temp failed",
@@ -834,4 +839,218 @@ func (s *Sandbox) Stat(cat Category, path string) (os.FileInfo, error) {
 		"size", info.Size(),
 		"mode", info.Mode())
 	return info, nil
+}
+
+// CleanReport counts orphaned artifacts removed by CleanOrphans.
+type CleanReport struct {
+	TmpRemoved     int
+	AtomicRemoved  int
+	SidecarRemoved int
+}
+
+// CleanOrphans removes leftover scratch directories, crashed atomic-write
+// temporary siblings (*.gmg.tmp), and orphaned inspect .idx sidecars after an
+// unclean shutdown.
+//
+// In Tmp roots whose directory basename contains "getmygeo" (dedicated
+// scratch directories), every leftover entry is removed. In shared Tmp roots
+// (such as /tmp), only entries prefixed with "gmg-ws-" or suffixed with
+// ".gmg.tmp" are removed so unrelated user or OS files are never touched.
+//
+// When validInspectSidecars is non-nil, regular *.idx files in State/inspect
+// whose basename is absent from the set are removed as orphans.
+func (s *Sandbox) CleanOrphans(validInspectSidecars map[string]bool) CleanReport {
+	var rep CleanReport
+
+	s.mu.Lock()
+	snapshot := func(cat Category) ([]*os.Root, []string) {
+		rs := make([]*os.Root, len(s.roots[cat]))
+		copy(rs, s.roots[cat])
+		ps := make([]string, len(s.paths[cat]))
+		copy(ps, s.paths[cat])
+		return rs, ps
+	}
+	tmpRoots, tmpPaths := snapshot(Tmp)
+	outRoots, _ := snapshot(Output)
+	cfgRoots, _ := snapshot(Configs)
+	stateRoots, _ := snapshot(State)
+	s.mu.Unlock()
+
+	for i, root := range tmpRoots {
+		if root == nil {
+			continue
+		}
+		dedicated := i < len(tmpPaths) && isDedicatedTmpRoot(tmpPaths[i])
+		rep.TmpRemoved += cleanTmpRoot(root, dedicated)
+	}
+
+	for _, group := range [][]*os.Root{outRoots, cfgRoots, stateRoots} {
+		for _, root := range group {
+			if root == nil {
+				continue
+			}
+			rep.AtomicRemoved += cleanAtomicTempsInRoot(root, ".", 0)
+		}
+	}
+
+	if validInspectSidecars != nil {
+		for _, root := range stateRoots {
+			if root == nil {
+				continue
+			}
+			rep.SidecarRemoved += cleanInspectSidecarsInRoot(root, validInspectSidecars)
+		}
+	}
+
+	if total := rep.TmpRemoved + rep.AtomicRemoved + rep.SidecarRemoved; total > 0 {
+		logging.L.Info("sandbox: cleaned crash orphans",
+			"tmp_removed", rep.TmpRemoved,
+			"atomic_removed", rep.AtomicRemoved,
+			"sidecars_removed", rep.SidecarRemoved)
+	}
+	return rep
+}
+
+func isDedicatedTmpRoot(path string) bool {
+	base := strings.ToLower(filepath.Base(filepath.Clean(path)))
+	return strings.Contains(base, "getmygeo")
+}
+
+func cleanTmpRoot(root *os.Root, dedicated bool) int {
+	f, err := root.Open(".")
+	if err != nil {
+		return 0
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		if !dedicated && !strings.HasPrefix(name, "gmg-ws-") && !strings.HasSuffix(name, AtomicTempSuffix) {
+			continue
+		}
+		if err := removeAllInRoot(root, name, 0); err == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+func removeAllInRoot(root *os.Root, rel string, depth int) error {
+	if depth > 64 {
+		return fmt.Errorf("sandbox: cleanup max depth exceeded at %s", rel)
+	}
+	info, err := root.Lstat(rel)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return root.Remove(rel)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return err
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		child := rel + "/" + name
+		if err := removeAllInRoot(root, child, depth+1); err != nil {
+			return err
+		}
+	}
+	return root.Remove(rel)
+}
+
+func cleanAtomicTempsInRoot(root *os.Root, rel string, depth int) int {
+	if depth > 8 {
+		return 0
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return 0
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || name == "." || name == ".." {
+			continue
+		}
+		child := name
+		if rel != "." {
+			child = rel + "/" + name
+		}
+		info, lerr := root.Lstat(child)
+		if lerr != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if strings.HasSuffix(name, AtomicTempSuffix) {
+				if err := root.Remove(child); err == nil {
+					removed++
+				}
+			}
+			continue
+		}
+		if info.IsDir() {
+			removed += cleanAtomicTempsInRoot(root, child, depth+1)
+			continue
+		}
+		if strings.HasSuffix(name, AtomicTempSuffix) {
+			if err := root.Remove(child); err == nil {
+				removed++
+			}
+		}
+	}
+	return removed
+}
+
+func cleanInspectSidecarsInRoot(root *os.Root, valid map[string]bool) int {
+	f, err := root.Open("inspect")
+	if err != nil {
+		return 0
+	}
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".idx") {
+			continue
+		}
+		if valid[name] {
+			continue
+		}
+		if err := root.Remove("inspect/" + name); err == nil {
+			removed++
+		}
+	}
+	return removed
 }

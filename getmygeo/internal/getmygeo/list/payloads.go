@@ -245,7 +245,8 @@ type SetPayload struct {
 // that already renders ListInfo can update a tile in place
 // without a second request.
 type SetResponse struct {
-	List app.ListInfo `json:"list"`
+	List         app.ListInfo `json:"list"`
+	UpdateStatus string       `json:"update_status,omitempty"`
 }
 
 // ─── list.delete ─────────────────────────────────────────────────────────

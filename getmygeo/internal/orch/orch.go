@@ -26,6 +26,7 @@ package orch
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -184,6 +185,17 @@ func (o *Orch) HookTrigger() HookTrigger {
 	o.muHook.RLock()
 	defer o.muHook.RUnlock()
 	return o.hooks
+}
+
+
+// IsListActive reports whether name currently has an update run queued or
+// executing in the orchestrator.
+func (o *Orch) IsListActive(name string) bool {
+	if o == nil || name == "" {
+		return false
+	}
+	_, busy := o.inflight.Load(name)
+	return busy
 }
 
 func (o *Orch) markActive(name, group string) {
@@ -436,6 +448,11 @@ func (o *Orch) run(caller wireframe.Caller, name string, opts UpdateOptions) {
 	if !list.Enabled {
 		o.emit(ctx, name, "config", audit.StateFailure,
 			"list is disabled", caller)
+		return
+	}
+	if other, target, conflict := cfg.FindTargetConflict(list, list.Name); conflict {
+		o.emit(ctx, name, "config", audit.StateFailure,
+			fmt.Sprintf("target path %q overlaps with list %q", target, other), caller)
 		return
 	}
 

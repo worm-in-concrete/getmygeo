@@ -40,6 +40,7 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -93,6 +94,10 @@ type App struct {
 	// ReloadFn re-reads the configuration and swaps in a fresh
 	// environment. Supplied by main; daemon.reload calls it.
 	ReloadFn func() error
+
+	// CheckFileInUseFn optionally delegates open-holder detection to the
+	// privileged broker parent so root-owned processes are visible.
+	CheckFileInUseFn func(ctx context.Context, cat sandbox.Category, path string) (holder string, inUse bool, err error)
 
 	// ShutdownFn requests a graceful stop of the daemon. Supplied
 	// by main; it is the cancel function of the signal-bound root
@@ -491,6 +496,57 @@ func (a *App) RemoveInspectIndex(listName string) {
 	})
 }
 
+// CheckTargetNotInUse verifies that targetPath is not held open by any
+// running process (via open file descriptor or memory mapping). Missing files
+// return nil.
+func (a *App) CheckTargetNotInUse(ctx context.Context, outType, targetPath string) error {
+	if targetPath == "" {
+		return nil
+	}
+	cat := sandbox.Output
+	if outType == "srs" {
+		cat = sandbox.Configs
+	}
+	if a.CheckFileInUseFn != nil {
+		holder, inUse, err := a.CheckFileInUseFn(ctx, cat, targetPath)
+		if err != nil {
+			return fmt.Errorf("check file in use %s: %w", targetPath, err)
+		}
+		if inUse {
+			if holder != "" {
+				return fmt.Errorf("target file %s is held open (%s)", targetPath, holder)
+			}
+			return fmt.Errorf("target file %s is held open by another process", targetPath)
+		}
+		return nil
+	}
+	if a.Orch == nil {
+		return nil
+	}
+	return a.Orch.WithEnvironment(func(env *orch.Environment) error {
+		holder, err := env.Sandbox.CheckInUse(cat, targetPath)
+		if err != nil {
+			return fmt.Errorf("check file in use %s: %w", targetPath, err)
+		}
+		if holder != nil {
+			return fmt.Errorf("target file %s is held open (%s)", targetPath, holder.String())
+		}
+		return nil
+	})
+}
+
+// RemoveTargetFileSoft removes targetPath only when no accessible process
+// holds it open via FD or mmap. Missing files return nil.
+func (a *App) RemoveTargetFileSoft(ctx context.Context, outType, targetPath string) error {
+	if a.Orch == nil || targetPath == "" {
+		return nil
+	}
+	if err := a.CheckTargetNotInUse(ctx, outType, targetPath); err != nil {
+		return err
+	}
+	return a.RemoveTargetFile(outType, targetPath)
+}
+
 // RemoveTargetFile removes a compiled target artifact through the active
 // sandbox (Configs for "srs", Output for all other formats). Missing files
 // and an unconfigured orchestrator are ignored.
@@ -511,6 +567,12 @@ func (a *App) RemoveTargetFile(outType, targetPath string) error {
 	})
 }
 
+// InspectSidecarFileName returns the cached .idx sidecar filename for listName.
+func InspectSidecarFileName(listName string) string {
+	sum := sha256.Sum256([]byte(listName))
+	return hex.EncodeToString(sum[:8]) + ".idx"
+}
+
 func inspectSidecarPath(sb *sandbox.Sandbox, listName string) (string, bool) {
 	if sb == nil || listName == "" {
 		return "", false
@@ -519,8 +581,7 @@ func inspectSidecarPath(sb *sandbox.Sandbox, listName string) (string, bool) {
 	if stateRoot == "" {
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(listName))
-	return filepath.Join(stateRoot, "inspect", hex.EncodeToString(sum[:8])+".idx"), true
+	return filepath.Join(stateRoot, "inspect", InspectSidecarFileName(listName)), true
 }
 
 // SandboxRoots — прокси к Config.SandboxRoots. Возвращает
