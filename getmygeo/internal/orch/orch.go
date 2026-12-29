@@ -616,6 +616,9 @@ func (o *Orch) emit(
 	msg string,
 	caller wireframe.Caller,
 ) {
+	if o.store == nil {
+		return
+	}
 	// The payload is a plain map because audit does not know any
 	// task-specific shape, and orch does not need a type for it —
 	// nothing reads these fields back on the server side. They

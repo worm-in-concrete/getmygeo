@@ -433,7 +433,7 @@ func TestBroker_CheckFileInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgPath := filepath.Join(tmp, "getmygeo")
-	if err := os.WriteFile(cfgPath, []byte("config sandbox 's'\n\tlist output_dir '"+outDir+"'\n"), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("config sandbox 'limits'\n\toption path_output_dir '"+outDir+"'\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	target := filepath.Join(outDir, "sample.dat")
