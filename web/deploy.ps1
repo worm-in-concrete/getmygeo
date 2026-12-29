@@ -58,6 +58,7 @@ $MenuDir  = Join-Path -Path $StageDir -ChildPath "usr\share\luci\menu.d"
 New-Item -ItemType Directory -Path $ResDir, $ViewDir, $AclDir, $MenuDir -Force | Out-Null
 
 Copy-Item -Path $BuiltApi -Destination (Join-Path $ResDir "api.js") -Force
+Copy-Item -Path (Join-Path $WebRoot "dist\build-hash.txt") -Destination (Join-Path $ResDir "build-hash.txt") -Force
 Copy-Item -Path (Join-Path $WebRoot "src\luci\modal*.js") -Destination $ResDir -Force
 Copy-Item -Path (Join-Path $WebRoot "src\style\*.css") -Destination $ResDir -Force
 Copy-Item -Path (Join-Path $WebRoot "src\luci\view\*.js") -Destination $ViewDir -Force
@@ -85,6 +86,7 @@ Write-Host "2. Verifying uploaded file integrity..." -ForegroundColor Yellow
 
 $CheckPairs = @(
     @{ Local = $BuiltApi;                                                 Remote = $RemoteAsset },
+    @{ Local = (Join-Path $ResDir  "build-hash.txt");                     Remote = "/www/luci-static/resources/getmygeo/build-hash.txt" },
     @{ Local = (Join-Path $ResDir  "modal.js");                           Remote = "/www/luci-static/resources/getmygeo/modal.js" },
     @{ Local = (Join-Path $ResDir  "modal-list.js");                      Remote = "/www/luci-static/resources/getmygeo/modal-list.js" },
     @{ Local = (Join-Path $ResDir  "tile.css");                           Remote = "/www/luci-static/resources/getmygeo/tile.css" },

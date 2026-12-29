@@ -152,16 +152,15 @@ export function renderPage(opts) {
         updateMsgEl.textContent = '';
         updateBannerEl.className = 'gmg-about__banner';
 
-        var appendReleaseLink = function (href, label) {
+        var appendReleaseLink = function (href, label, asButton) {
             var safe = safeGithubHref(href, '');
             if (!safe) return;
             var a = document.createElement('a');
-            a.className = 'gmg-about__link';
+            a.className = asButton ? 'gmg-about__link-btn' : 'gmg-about__link';
             a.setAttribute('href', safe);
             a.setAttribute('target', '_blank');
             a.setAttribute('rel', 'noopener noreferrer');
             a.textContent = label;
-            updateMsgEl.appendChild(document.createTextNode(' '));
             updateMsgEl.appendChild(a);
         };
 
@@ -181,9 +180,10 @@ export function renderPage(opts) {
         } else if (d.update_available) {
             updateBannerEl.classList.add('gmg-about__banner--warn');
             updateBadgeEl.className = 'gmg-about__badge gmg-about__badge--warn';
-            updateBadgeEl.textContent = tr('Update available');
-            updateMsgEl.textContent = tr('New release ') + latestStr + tr(' is available (installed ') + currentStr + ').';
-            appendReleaseLink(d.release_url, tr('Download release'));
+            updateBadgeEl.textContent = tr('Outdated');
+            updateMsgEl.appendChild(h('span', { 'class': 'gmg-about__ver-diff' }, (currentStr || '?') + ' → ' + (latestStr || '?')));
+            updateMsgEl.appendChild(h('span', {}, tr('New release is available.')));
+            appendReleaseLink(d.release_url, tr('Download release'), true);
         } else {
             updateBannerEl.classList.add('gmg-about__banner--ok');
             updateBadgeEl.className = 'gmg-about__badge gmg-about__badge--ok';

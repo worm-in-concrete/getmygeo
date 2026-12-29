@@ -180,7 +180,55 @@ export default function make(rpc, baseclass) {
         },
     };
 
+    var freshnessChecked = false;
+    function checkAssetFreshness() {
+        if (freshnessChecked) return;
+        freshnessChecked = true;
+        var curHash = (typeof __gmgBuildHash__ === 'string') ? __gmgBuildHash__ : '';
+        if (!curHash || typeof fetch !== 'function' || typeof L === 'undefined' || typeof L.resource !== 'function') {
+            return;
+        }
+        var hashUrl = L.resource('getmygeo/build-hash.txt');
+        hashUrl += (hashUrl.indexOf('?') >= 0 ? '&' : '?') + 't=' + Date.now();
+        fetch(hashUrl, { cache: 'no-store' })
+            .then(function (resp) {
+                if (!resp || !resp.ok) return '';
+                return resp.text();
+            })
+            .then(function (raw) {
+                var remoteHash = String(raw || '').trim();
+                if (!remoteHash || remoteHash === curHash) return;
+                if (!/^[0-9a-f]{8,16}$/i.test(remoteHash)) return;
+                try {
+                    if (typeof sessionStorage !== 'undefined') {
+                        if (sessionStorage.getItem('gmg_reloaded_hash') === remoteHash) return;
+                        sessionStorage.setItem('gmg_reloaded_hash', remoteHash);
+                    }
+                } catch (e) { /* ignore storage errors */ }
+                var urls = [
+                    L.resource('getmygeo/api.js'),
+                    L.resource('getmygeo/modal.js'),
+                    L.resource('getmygeo/modal-list.js'),
+                    L.resource('getmygeo/modal-groups.js'),
+                    L.resource('view/getmygeo/lists.js'),
+                    L.resource('view/getmygeo/inspect.js'),
+                    L.resource('view/getmygeo/config.js'),
+                    L.resource('view/getmygeo/about.js'),
+                ];
+                return Promise.all(urls.map(function (u) {
+                    return fetch(u, { cache: 'reload' }).catch(function () {});
+                })).then(function () {
+                    if (typeof window !== 'undefined' && window.location && typeof window.location.reload === 'function') {
+                        window.location.reload();
+                    }
+                });
+            })
+            .catch(function () { /* ignore offline/missing hash */ });
+    }
+
     return baseclass.extend({
+        cssHash: (typeof __gmgCssHash__ === 'string') ? __gmgCssHash__ : '',
+        buildHash: (typeof __gmgBuildHash__ === 'string') ? __gmgBuildHash__ : '',
         call: api.call,
         wait: api.wait,
         snapshot: api.snapshot,
@@ -200,6 +248,15 @@ export default function make(rpc, baseclass) {
                     return;
                 }
                 var v = (typeof __gmgCssHash__ === 'string' && __gmgCssHash__) ? __gmgCssHash__ : '';
+                var existingLinks = document.querySelectorAll('link[rel="stylesheet"][href*="getmygeo/"]');
+                for (var k = 0; k < existingLinks.length; k++) {
+                    var curHref = existingLinks[k].getAttribute('href') || '';
+                    if (curHref.indexOf('getmygeo/base.css') >= 0 || (v && curHref.indexOf('gmg=' + v) < 0)) {
+                        if (existingLinks[k].parentNode) {
+                            existingLinks[k].parentNode.removeChild(existingLinks[k]);
+                        }
+                    }
+                }
                 var files = [
                     'tokens.css',
                     'buttons.css',
@@ -224,6 +281,7 @@ export default function make(rpc, baseclass) {
                     link.href = href;
                     document.head.appendChild(link);
                 }
+                checkAssetFreshness();
             },
 
             renderListsPage: renderListsPage,

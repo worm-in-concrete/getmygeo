@@ -209,6 +209,7 @@ jobs:
                    openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d \
                    openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d
           cp web/dist/api.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/api.js
+          cp web/dist/build-hash.txt openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/build-hash.txt
           cp web/src/luci/modal*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
           cp web/src/style/*.css openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
           cp web/src/luci/view/*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo/
