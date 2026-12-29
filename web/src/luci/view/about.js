@@ -3,6 +3,10 @@
 'require getmygeo.api as api';
 
 function ensureStylesheet() {
+    if (api && api.ui && typeof api.ui.ensureStylesheet === 'function') {
+        api.ui.ensureStylesheet();
+        return;
+    }
     var href = L.resource('getmygeo/base.css');
     if (document.querySelector('link[href="' + href + '"]')) return;
     var link = document.createElement('link');

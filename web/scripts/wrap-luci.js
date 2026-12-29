@@ -20,6 +20,7 @@
 // scripts/test-wrapped.js — она прогоняет dist/api.js через
 // фейковый LuCI-рантайм.
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -61,9 +62,21 @@ bundle = bundle.replace(/\n?\/\/# sourceMappingURL=.*$/m, '');
 // Директивы загрузчика. Порядок важен только для читаемости:
 // LuCI подгружает их все до выполнения тела. Каждая — на своей
 // строке, ровно одна, в самом начале файла.
+const styleDir = path.join(webRoot, 'src', 'style');
+const cssFiles = fs.readdirSync(styleDir).filter((f) => f.endsWith('.css')).sort();
+const cssHasher = crypto.createHash('sha256');
+for (const f of cssFiles) {
+    cssHasher.update(f);
+    cssHasher.update('\0');
+    cssHasher.update(fs.readFileSync(path.join(styleDir, f)));
+    cssHasher.update('\0');
+}
+const cssHash = cssHasher.digest('hex').slice(0, 10);
+
 const header = [
     "'require rpc';",
     "'require baseclass';",
+    "var __gmgCssHash__ = '" + cssHash + "';",
 ].join('\n');
 
 // Футер. __luciFactory__ — это переменная, которую Webpack

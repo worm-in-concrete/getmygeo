@@ -87,7 +87,13 @@ $CheckPairs = @(
     @{ Local = $BuiltApi;                                                 Remote = $RemoteAsset },
     @{ Local = (Join-Path $ResDir  "modal.js");                           Remote = "/www/luci-static/resources/getmygeo/modal.js" },
     @{ Local = (Join-Path $ResDir  "modal-list.js");                      Remote = "/www/luci-static/resources/getmygeo/modal-list.js" },
-    @{ Local = (Join-Path $ViewDir "config.js");                          Remote = "/www/luci-static/resources/view/getmygeo/config.js" }
+    @{ Local = (Join-Path $ResDir  "tile.css");                           Remote = "/www/luci-static/resources/getmygeo/tile.css" },
+    @{ Local = (Join-Path $ResDir  "inspect.css");                        Remote = "/www/luci-static/resources/getmygeo/inspect.css" },
+    @{ Local = (Join-Path $ResDir  "about.css");                          Remote = "/www/luci-static/resources/getmygeo/about.css" },
+    @{ Local = (Join-Path $ViewDir "lists.js");                           Remote = "/www/luci-static/resources/view/getmygeo/lists.js" },
+    @{ Local = (Join-Path $ViewDir "inspect.js");                         Remote = "/www/luci-static/resources/view/getmygeo/inspect.js" },
+    @{ Local = (Join-Path $ViewDir "config.js");                          Remote = "/www/luci-static/resources/view/getmygeo/config.js" },
+    @{ Local = (Join-Path $ViewDir "about.js");                           Remote = "/www/luci-static/resources/view/getmygeo/about.js" }
 )
 
 foreach ($pair in $CheckPairs) {

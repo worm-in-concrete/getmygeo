@@ -1102,6 +1102,7 @@ export function renderPage(opts) {
         searchSectionEl,
     ]);
 
+    setPageMode('tags');
     updateSortButtons();
 
     var initial = '';
