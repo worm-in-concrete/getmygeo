@@ -236,7 +236,7 @@ jobs:
         target: ${{ fromJSON(needs.prepare.outputs.targets) }}
         branch: ${{ fromJSON(needs.prepare.outputs.branches) }}
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v8
         with:
           name: openwrt-staged-feed-${{ matrix.target.sdk_arch }}
           path: .
@@ -270,7 +270,7 @@ jobs:
       contents: write
     steps:
       - name: Download built package artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: getmygeo-${{ needs.prepare.outputs.version }}-*
           path: downloaded

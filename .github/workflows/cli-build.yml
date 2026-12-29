@@ -170,7 +170,7 @@ jobs:
       contents: write
     steps:
       - name: Download built CLI artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           pattern: getmygeo-cli-${{ needs.prepare.outputs.version }}-*
           merge-multiple: true
