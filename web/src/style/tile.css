@@ -151,7 +151,7 @@
 .gmg-tile__mtime--never { color: var(--gmg-color-err-fg); }
 .gmg-tile__target-wrap {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: 8px;
     min-width: 0;
 }
@@ -159,23 +159,32 @@
 .gmg-tile__target-wrap .gmg-tile__value {
     flex: 1 1 auto;
     min-width: 0;
+    overflow-wrap: anywhere;
 }
 
-.gmg-tile__copy {
+body button.cbi-button.gmg-btn.gmg-tile__copy {
     flex: 0 0 auto;
-    padding: 1px 7px;
-    font-size: 11px;
+    width: auto;
+    min-width: 0;
+    height: auto;
+    min-height: 0;
+    margin: 0;
+    padding: 2px 8px;
+    font-size: var(--gmg-font-xs);
     line-height: 1.4;
     border-radius: var(--gmg-radius-sm);
-    opacity: 0.8;
-    transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    color: var(--gmg-color-muted);
+    white-space: nowrap;
+    opacity: 0.85;
 }
 
-.gmg-tile__copy:hover:not(:disabled) {
+body button.cbi-button.gmg-btn.gmg-tile__copy:hover:not(:disabled),
+body button.cbi-button.gmg-btn.gmg-tile__copy:focus:not(:disabled) {
     opacity: 1;
+    color: var(--text-color, #eee);
 }
 
-.gmg-tile__copy--ok.cbi-button {
+body button.cbi-button.gmg-btn.gmg-tile__copy.gmg-tile__copy--ok {
     color: var(--gmg-color-ok-fg);
     border-color: var(--gmg-color-ok-border);
     background: var(--gmg-color-ok-bg);

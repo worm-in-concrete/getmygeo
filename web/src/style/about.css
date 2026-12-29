@@ -7,10 +7,30 @@
     flex-wrap: wrap;
 }
 
-.gmg-about__ext {
+.gmg-about__ext,
+body a.cbi-button.gmg-btn.gmg-about__ext {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    padding: 4px 10px;
+    font-size: var(--gmg-font-sm);
+    line-height: 1.4;
+    border: 1px solid var(--border-color, #4f4f4f);
+    border-radius: var(--gmg-radius-sm);
+    background: transparent;
+    color: var(--text-color, #eee);
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 0.15s ease,
+                border-color 0.15s ease,
+                color 0.15s ease;
+}
+
+body a.cbi-button.gmg-btn.gmg-about__ext:hover,
+body a.cbi-button.gmg-btn.gmg-about__ext:focus {
+    background: rgba(180, 180, 180, 0.16);
+    border-color: rgba(180, 180, 180, 0.5);
+    color: var(--text-color, #eee);
     text-decoration: none;
 }
 

@@ -116,7 +116,7 @@ function renderTile(list) {
                 h('span', { 'class': 'gmg-tile__value' }, list.target || '—'),
                 h('button', {
                     'type': 'button',
-                    'class': 'cbi-button gmg-tile__copy',
+                    'class': 'cbi-button gmg-btn gmg-tile__copy',
                     'title': _('Copy target path'),
                     'disabled': !list.target ? 'disabled' : null,
                     'onclick': function (ev) {

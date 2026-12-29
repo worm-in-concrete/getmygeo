@@ -195,6 +195,37 @@ export default function make(rpc, baseclass) {
         planGroupOps: planGroupOps,
 
         ui: {
+            ensureStylesheet: function () {
+                if (typeof document === 'undefined' || !document.head || typeof L === 'undefined' || typeof L.resource !== 'function') {
+                    return;
+                }
+                var v = (typeof __gmgCssHash__ === 'string' && __gmgCssHash__) ? __gmgCssHash__ : '';
+                var files = [
+                    'tokens.css',
+                    'buttons.css',
+                    'page.css',
+                    'section.css',
+                    'tile.css',
+                    'modal.css',
+                    'groups.css',
+                    'config.css',
+                    'inspect.css',
+                    'about.css',
+                ];
+                for (var i = 0; i < files.length; i++) {
+                    var href = L.resource('getmygeo/' + files[i]);
+                    if (v) {
+                        href += (href.indexOf('?') >= 0 ? '&' : '?') + 'gmg=' + v;
+                    }
+                    if (document.querySelector('link[href="' + href + '"]')) continue;
+                    var link = document.createElement('link');
+                    link.rel = 'stylesheet';
+                    link.type = 'text/css';
+                    link.href = href;
+                    document.head.appendChild(link);
+                }
+            },
+
             renderListsPage: renderListsPage,
             renderConfigPage: renderConfigPage,
             renderInspectPage: renderInspectPage,

@@ -505,10 +505,13 @@
 .gmg-inspect__mode-btn {
     background: transparent;
     border: 0;
+    margin: 0;
     border-radius: var(--gmg-radius-sm);
     padding: 6px 14px;
     font-size: var(--gmg-font-sm);
     font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
     color: var(--gmg-color-muted);
     cursor: pointer;
     transition: background-color 0.12s ease, color 0.12s ease;
@@ -525,8 +528,9 @@
 
 .gmg-inspect__search-panel[hidden],
 .gmg-inspect__picker[hidden],
-.gmg-inspect__layout[hidden] {
-    display: none;
+.gmg-inspect__layout[hidden],
+.gmg-inspect__summary[hidden] {
+    display: none !important;
 }
 
 .gmg-inspect__searchbar {
