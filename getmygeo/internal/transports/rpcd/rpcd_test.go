@@ -187,7 +187,7 @@ func TestServe_ListErrors(t *testing.T) {
 	}
 
 	badJSONSock := startFakeDaemon(t, func(req wireframe.Request) wireframe.Response {
-		return wireframe.Response{OK: true, Data: json.RawMessage(`not-json`)}
+		return wireframe.Response{OK: true, Data: json.RawMessage(`{"commands":"not-an-array"}`)}
 	})
 	if code, _ := runServeCapture(t, badJSONSock, "", "list"); code != 3 {
 		t.Fatalf("corrupt manifest exit = %d, want 3", code)
