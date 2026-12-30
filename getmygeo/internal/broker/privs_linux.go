@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -479,6 +480,9 @@ func EnsureConfigReadable(path, userName string) error {
 	_, gid, _, err := LookupUser(userName)
 	if err != nil {
 		return err
+	}
+	if gid > math.MaxInt32 {
+		return fmt.Errorf("broker: gid %d out of int range for %q", gid, userName)
 	}
 	f, info, err := openRegularNoFollow(path)
 	if err != nil {
