@@ -18,6 +18,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/syslog"
@@ -691,6 +692,9 @@ func runBrokerParent(ctx context.Context, cfg *uci.Config, logSink logging.Sink)
 	if removed := uci.CleanTempFiles(configPath()); removed > 0 {
 		logging.L.Info("broker: removed orphaned temp config files", "count", removed)
 	}
+	if err := broker.EnsureConfigReadable(configPath(), userName); err != nil {
+		logging.L.Warn("broker: ensure config access failed", "path", configPath(), "err", err)
+	}
 
 	b := broker.New(broker.Options{
 		ConfigPath: configPath(),
@@ -830,6 +834,16 @@ func buildEnvironment(cfg *uci.Config, bc *broker.ChildClient) (*orch.Environmen
 // pipeline run that acquired the previous environment has finished.
 func reloadAll(path string, state *appState, o *orch.Orch, bc *broker.ChildClient, reloadHooks func(*uci.Config)) error {
 	cfg, err := uci.Load(path)
+	if err != nil && bc != nil && errors.Is(err, os.ErrPermission) {
+		rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		fixErr := bc.EnsureConfigAccess(rctx)
+		cancel()
+		if fixErr == nil {
+			cfg, err = uci.Load(path)
+		} else {
+			logging.L.Warn("broker: ensure config access failed", "path", path, "err", fixErr)
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

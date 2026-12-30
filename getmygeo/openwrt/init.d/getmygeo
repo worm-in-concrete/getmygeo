@@ -54,6 +54,13 @@ start_service() {
 		if id -u "$run_user" >/dev/null 2>&1; then
 			run_group="$(id -gn "$run_user" 2>/dev/null || echo "$run_user")"
 		fi
+		# OpenWrt libuci replaces /etc/config/getmygeo via rename on commit,
+		# which drops group ownership/mode back to root:root 0600. Restore
+		# read-only group access for the unprivileged child daemon on start.
+		if [ -n "$run_group" ] && [ -f /etc/config/getmygeo ] && [ ! -L /etc/config/getmygeo ]; then
+			chown "root:$run_group" /etc/config/getmygeo 2>/dev/null || true
+			chmod 0640 /etc/config/getmygeo 2>/dev/null || true
+		fi
 		local old_ifs="$IFS"
 		IFS=', '
 		for d in $tmp_dirs $state_dirs; do

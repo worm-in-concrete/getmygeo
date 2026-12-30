@@ -29,7 +29,8 @@ const (
 	OpReload         = "reload"
 	OpConfigMutate   = "config.mutate"
 	OpOpenRoot       = "sandbox.open_root"
-	OpCheckFileInUse = "sandbox.check_in_use"
+	OpCheckFileInUse     = "sandbox.check_in_use"
+	OpEnsureConfigAccess = "config.ensure_access"
 )
 
 // ActiveRun identifies one in-flight list update used by the broker to hold

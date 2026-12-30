@@ -66,6 +66,12 @@ func (b *Broker) Runner() *HookRunner {
 
 // ReloadConfig re-reads trusted hook definitions from configPath.
 func (b *Broker) ReloadConfig() error {
+	b.cfgMu.Lock()
+	defer b.cfgMu.Unlock()
+
+	if err := EnsureConfigReadable(b.configPath, b.user); err != nil {
+		return fmt.Errorf("broker: ensure config access: %w", err)
+	}
 	cfg, err := uci.Load(b.configPath)
 	if err != nil {
 		return fmt.Errorf("broker: load config: %w", err)
@@ -191,6 +197,16 @@ func (b *Broker) handleRequest(req Request) Response {
 
 	case OpCheckFileInUse:
 		return b.handleCheckFileInUse(req)
+
+	case OpEnsureConfigAccess:
+		b.cfgMu.Lock()
+		err := EnsureConfigReadable(b.configPath, b.user)
+		b.cfgMu.Unlock()
+		if err != nil {
+			logging.L.Warn("broker: ensure config access failed", "err", err)
+			return Response{OK: false, Error: err.Error()}
+		}
+		return Response{OK: true}
 
 	default:
 		return Response{OK: false, Error: "unknown operation"}
@@ -338,6 +354,9 @@ func (b *Broker) handleConfigMutate(mut uci.ConfigMutation) error {
 	}
 	if err := uci.WriteAtomic(b.configPath, uci.Encode(cfg)); err != nil {
 		return err
+	}
+	if err := EnsureConfigReadable(b.configPath, b.user); err != nil {
+		logging.L.Warn("broker: ensure config access failed", "path", b.configPath, "err", err)
 	}
 	b.runner.SetHooks(cfg.Hooks)
 	return nil
@@ -548,6 +567,20 @@ func (c *ChildClient) Reload(ctx context.Context) error {
 	}
 	if !resp.OK {
 		return fmt.Errorf("broker reload: %s", resp.Error)
+	}
+	return nil
+}
+
+// EnsureConfigAccess asks the root broker to restore read-only group access
+// (0640 root:<daemon_user-gid>) on the UCI config file if an external tool
+// such as OpenWrt libuci replaced it with stricter permissions.
+func (c *ChildClient) EnsureConfigAccess(ctx context.Context) error {
+	resp, err := c.call(ctx, Request{Op: OpEnsureConfigAccess})
+	if err != nil {
+		return err
+	}
+	if !resp.OK {
+		return fmt.Errorf("broker ensure config access: %s", resp.Error)
 	}
 	return nil
 }
