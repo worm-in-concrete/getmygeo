@@ -23,13 +23,14 @@ const MaxActiveRuns = 64
 
 // IPC operations supported over the broker/child socketpair.
 const (
-	OpPing           = "ping"
-	OpHookTrigger    = "hook.trigger"
-	OpHookSync       = "hook.sync"
-	OpReload         = "reload"
-	OpConfigMutate   = "config.mutate"
-	OpOpenRoot       = "sandbox.open_root"
-	OpCheckFileInUse = "sandbox.check_in_use"
+	OpPing               = "ping"
+	OpHookTrigger        = "hook.trigger"
+	OpHookSync           = "hook.sync"
+	OpReload             = "reload"
+	OpConfigMutate       = "config.mutate"
+	OpOpenRoot           = "sandbox.open_root"
+	OpCheckFileInUse     = "sandbox.check_in_use"
+	OpEnsureConfigAccess = "config.ensure_access"
 )
 
 // ActiveRun identifies one in-flight list update used by the broker to hold

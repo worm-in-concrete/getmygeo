@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/user"
@@ -447,4 +448,59 @@ func openExecutableRO(path string) (*os.File, error) {
 		return nil, fmt.Errorf("executable %s has no execute bit set", path)
 	}
 	return f, nil
+}
+
+// openRegularNoFollow opens path read-only without following symlinks and
+// verifies it refers to a regular file.
+func openRegularNoFollow(path string) (*os.File, os.FileInfo, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("broker: %s is not a regular file", path)
+	}
+	return f, info, nil
+}
+
+// EnsureConfigReadable restores root:<user-gid> 0640 on path when running as
+// root. This protects against OpenWrt libuci commits (e.g. LuCI uci.apply)
+// replacing /etc/config/getmygeo with root:root 0600 via rename.
+func EnsureConfigReadable(path, userName string) error {
+	if !isRoot() || path == "" || userName == "" {
+		return nil
+	}
+	_, gid, _, err := LookupUser(userName)
+	if err != nil {
+		return err
+	}
+	if gid > math.MaxInt32 {
+		return fmt.Errorf("broker: gid %d out of int range for %q", gid, userName)
+	}
+	f, info, err := openRegularNoFollow(path)
+	if err != nil {
+		return fmt.Errorf("broker: open config %s: %w", path, err)
+	}
+	defer f.Close()
+
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		if st.Uid != 0 || st.Gid != gid {
+			if err := f.Chown(0, int(gid)); err != nil {
+				return fmt.Errorf("broker: chown config %s: %w", path, err)
+			}
+		}
+	}
+	if info.Mode().Perm() != 0o640 {
+		if err := f.Chmod(0o640); err != nil {
+			return fmt.Errorf("broker: chmod config %s: %w", path, err)
+		}
+	}
+	return nil
 }

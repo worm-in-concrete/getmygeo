@@ -64,6 +64,11 @@ func OpenRootFromFD(*os.File) (*os.Root, error) {
 	return nil, ErrUnsupported
 }
 
+// EnsureConfigReadable is a no-op on non-Linux hosts.
+func EnsureConfigReadable(string, string) error {
+	return nil
+}
+
 // SendJSONWithFD is unavailable on non-Linux hosts.
 func SendJSONWithFD(*os.File, any, int) error {
 	return ErrUnsupported
