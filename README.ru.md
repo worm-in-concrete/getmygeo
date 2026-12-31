@@ -4,153 +4,105 @@
 
 > **Дисклеймер:** Весь код и документация в этом репозитории написаны с помощью ИИ — без ручного ревью и вычитки человеком.
 
-Демон, CLI, прослойка `rpcd` и веб-интерфейс LuCI для загрузки, конвертации и размещения списков гео-маршрутизации на OpenWrt.
+> **Черновик обзора:** Это краткое описание всего проекта от общего к частному. Подробные инструкции (установка, настройка, форматы, флаги, безопасность, сборка и решение проблем) будут вынесены в отдельные файлы документации.
 
-## Компоненты
+**getmygeo** — инструмент для загрузки, объединения, фильтрации и конвертации списков гео-маршрутизации (доменов и IP/CIDR) в форматы, которые понимают роутеры, VPN-ядра, прокси и DNS-фильтры.
 
-- `getmygeo/` — бинарник на Go (`daemon`, `call`, `rpcd`, `check`, `version`).
-- `web/` — фронтенд LuCI с разделением на слои обёртки (`src/core` -> `src/ui` -> `src/luci`).
+Проект существует в двух вариантах:
 
-## Поддерживаемые форматы
+- **Сервис для OpenWrt с веб-интерфейсом LuCI** (`getmygeo` + `luci-app-getmygeo`) — сам обновляет списки по расписанию и запускает нужные действия после обновления.
+- **Автономный бинарник `getmygeo-cli`** — разовая консольная утилита без демона, конфига и фоновых процессов, подходит для серверов, скриптов и ПК.
 
-| `output_type` | Расширение | Описание |
+---
+
+## Что умеет
+
+- Загружает списки по HTTP(S) или читает локальные файлы (`file://`), при необходимости объединяя несколько источников в один результат.
+- Автоматически определяет входной формат и конвертирует в **9 выходных форматов**:
+
+| `output_type` | Расширение | Назначение |
 | --- | --- | --- |
-| `dat` | `.dat` | Бинарный V2Ray GeoIP / Geosite (protobuf) |
+| `dat` | `.dat` | V2Ray GeoIP / Geosite (protobuf) |
 | `plain` | `.txt` | Канонические текстовые правила |
-| `srs` | `.srs` | Бинарный rule-set sing-box (v1/v2, каталог `path_configs_dir`) |
-| `mrs` | `.mrs` | Бинарный rule-set Mihomo v1 (`domain` и `ipcidr`) |
-| `json` | `.json` | Rule-set sing-box в формате JSON |
+| `srs` | `.srs` | Бинарный rule-set для sing-box (v1–v3) |
+| `mrs` | `.mrs` | Бинарный rule-set для Mihomo |
+| `json` | `.json` | JSON rule-set для sing-box (v1–v3) |
 | `dnsmasq` | `.conf` | Правила конфигурации dnsmasq |
 | `nftables` | `.nft` | Определения наборов nftables |
-| `adblock` | `.txt` | Синтаксис фильтров AdBlock (<code>&#124;&#124;domain^</code>) |
-| `mihomo` | `.yaml` | Rule-provider Mihomo в формате YAML |
+| `adblock` | `.txt` | Фильтры в синтаксисе AdBlock (`||domain^`) |
+| `mihomo` | `.yaml` | YAML rule-provider для Mihomo |
 
-Входной формат определяется по заголовкам, сигнатурам байтов или расширению URL. Если `database.name` не содержит точку, итоговый путь формируется как `<path>/<name>.<ext>`.
+- Фильтрует и причёсывает списки: выбор тега из `.dat` (`select_tag`), фильтры атрибутов (`@cn`, `@-ads`), локальные `include`/`exclude`, разделение смешанных списков на домены и IP (`split_mode`), агрегация CIDR и дедупликация доменов.
+- Работает через прокси (`http://`, `https://`, `socks5://`, `socks5h://`), поддерживает свои `User-Agent`, HTTP-заголовки, таймауты, повторы при сбоях и лимит размера загрузки.
+- Бережно расходует ОЗУ: использует потоковую внешнюю сортировку с задаваемым бюджетом памяти (`chunk_mem_mb`, по умолчанию 4 MiB).
+- Умеет инспектировать теги/правила в `.dat` и искать правила по файлам любых поддерживаемых форматов (`auto`, `substring`, `exact`, `regex`).
 
-## Разделение привилегий
+---
 
-По умолчанию демон запускается как привилегированный родительский процесс-брокер и порождает непривилегированный рабочий процесс от пользователя `daemon_user` (по умолчанию `getmygeo`):
+## Безопасность и надёжность
 
-- Родительский процесс получает от рабочего проверенные обновления списков и групп (через внутренний канал IPC), применяет их в системе и запускает команды из секций `hook`.
-- Рабочий процесс выполняет загрузку, конвертацию и файловый ввод-вывод внутри песочницы.
-- Доступ к файловой системе ограничен каталогами из секции `sandbox` (`path_tmp_dir`, `path_output_dir`, `path_configs_dir`, `path_state_dir`, а также `path_input_dir` только для чтения).
-- Admin-сокет (`/var/run/getmygeo.sock`) обслуживает команды уровня `AccessAdmin` (включая `daemon.shutdown`).
-- Сокет `rpcd` (`/var/run/getmygeo-rpcd.sock`) не принимает команды уровня `AccessAdmin`.
+- **Минимум зависимостей:** статическая сборка на Go (`CGO_ENABLED=0`) с единственной внешней зависимостью (`github.com/klauspost/compress`).
+- **Разделение привилегий на OpenWrt:** по умолчанию демон запускается как root-брокер и порождает непривилегированный рабочий процесс (`getmygeo`), который занимается сетью, конвертацией и записью файлов. Отключается флагом `--no-drop-privs`.
+- **Песочница каталогов:** файловый доступ ограничен путями из секции `sandbox` (`path_tmp_dir`, `path_output_dir`, `path_configs_dir`, `path_state_dir` и read-only `path_input_dir`).
+- **Раздельные сокеты и права LuCI:** admin-сокет и сокет `rpcd` разделены; ACL в LuCI делит доступ на чтение и запись и исключает административные команды (например, `daemon.shutdown`).
+- **Контролируемые хуки:** команды после обновления (`hook`) задаются только в UCI с правами `root` и выполняются исключительно родительским процессом-брокером.
+- **Защита обновлений в демоне:** атомарная запись итоговых файлов, проверка на резкое падение числа записей (`max_drop_pct`) и пропуск неизменившихся источников через `ETag` / `Last-Modified` (`HTTP 304`).
 
-Флаг `--no-drop-privs` запускает демон в одном процессе без порождения рабочего процесса.
+---
 
-## Сборка
+## Где заведётся
 
-### Бэкенд (Go)
+- **Пакеты OpenWrt:** собираются под `openwrt-24.10` (`.ipk`) и `openwrt-25.12` (`.apk`) для 8 архитектур: `aarch64_generic`, `aarch64_cortex-a53`, `x86_64`, `arm_cortex-a9`, `arm_cortex-a7_neon-vfpv4`, `arm_cortex-a15_neon-vfpv4`, `mipsel_24kc`, `mips_24kc`.
+- **Отдельный `getmygeo-cli`:** Linux (`amd64`, `arm64`, `armv7`, `mipsle_softfloat`, `mips_softfloat`), macOS (`amd64`, `arm64`), Windows (`amd64`, `arm64`).
 
-Требуется Go `1.27+`.
+---
 
-```sh
-cd getmygeo
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/linux_arm64/getmygeo ./cmd/getmygeo
-```
+## Фоновый сервис OpenWrt (`getmygeo`)
 
-В Windows скрипт `getmygeo/build.ps1` собирает бинарник в `dist/<os>_<arch>/` и передаёт версию через `-ldflags`:
+Пакет `getmygeo` устанавливает бинарник `/usr/bin/getmygeo`, скрипт службы `/etc/init.d/getmygeo`, конфигурацию `/etc/config/getmygeo` (пример — [`getmygeo/openwrt/config.sample`](getmygeo/openwrt/config.sample)) и прослойку `/usr/libexec/rpcd/getmygeo`.
 
-```powershell
-cd getmygeo
-.\build.ps1 -TargetList linux/arm64
-```
+Поверх общих возможностей сервис добавляет:
 
-### Фронтенд (LuCI / Web)
+- **Расписание:** глобальные `auto_update`, `update_on_boot`, `update_interval` и индивидуальные `interval`, `at` (`HH:MM`) и `timezone` для каждого списка.
+- **Состояние в `state.json`:** метаданные обновлений (`ETag`, `Last-Modified`, хэш, счётчики записей, ошибки) без кэширования самих списков.
+- **Группы** (`config group`) и **хуки** (`config hook`: `service`, `dae`, `shell`, `script` с действиями `reload`/`restart`/`start`/`stop`/`reopen` и `debounce`).
+- **Журнал событий, статистику и горячую перезагрузку** конфига без остановки процесса.
 
-Требуются Node.js `22+` и `npm`.
-
-```sh
-cd web
-npm ci
-npm run test:all
-npm run build
-```
-
-Собранные файлы записываются в `web/dist/`.
-
-## Установка и развёртывание
-
-### Ручное копирование на OpenWrt
-
-| Источник | Назначение |
-| --- | --- |
-| `getmygeo/dist/linux_<arch>/getmygeo` | `/usr/bin/getmygeo` |
-| `getmygeo/openwrt/init.d/getmygeo` | `/etc/init.d/getmygeo` |
-| `getmygeo/openwrt/config.sample` | `/etc/config/getmygeo` (начальная настройка) |
-| `web/dist/api.js` | `/www/luci-static/resources/getmygeo/api.js` |
-| `web/src/luci/modal*.js` | `/www/luci-static/resources/getmygeo/` |
-| `web/src/style/*.css` | `/www/luci-static/resources/getmygeo/` |
-| `web/src/luci/view/*.js` | `/www/luci-static/resources/view/getmygeo/` |
-| `web/openwrt/acl.d/luci-app-getmygeo.json` | `/usr/share/rpcd/acl.d/luci-app-getmygeo.json` |
-| `web/openwrt/menu/luci-app-getmygeo.json` | `/usr/share/luci/menu.d/luci-app-getmygeo.json` |
-
-После копирования проверьте конфигурацию и перезапустите службы:
-
-```sh
-getmygeo check
-/etc/init.d/getmygeo enable
-/etc/init.d/getmygeo restart
-/etc/init.d/rpcd restart
-/etc/init.d/uhttpd restart
-```
-
-### Скрипты PowerShell
-
-`web/deploy.ps1` собирает фронтенд, формирует дерево файлов OpenWrt в `web/dist/stage`, загружает его по `scp`, сверяет MD5 для `api.js` и перезапускает `rpcd` и `uhttpd`:
-
-```powershell
-.\web\deploy.ps1 -RemoteUser root -RemoteHost rt
-```
-
-`getmygeo/deploy.ps1` собирает бинарник под `linux/arm64`, загружает `/usr/bin/getmygeo`, проверяет MD5 и перезапускает службу.
-
-## Использование CLI
-
-```sh
-getmygeo [флаги] <команда> [аргументы...]
-```
-
-Основные флаги:
-
-- `-c <путь>` — путь к конфигурации (по умолчанию `/etc/config/getmygeo`, переменная `GETMYGEO_CONFIG`).
-- `-s <путь>` — путь к admin-сокету (по умолчанию `/var/run/getmygeo.sock`, переменная `GETMYGEO_SOCK`).
-- `--rpcd-socket <путь>` — путь к сокету `rpcd` (по умолчанию `/var/run/getmygeo-rpcd.sock`, переменная `GETMYGEO_RPCD_SOCK`).
-- `-logfile <путь|stderr|->` — вывод логов (`-` для syslog; по умолчанию `/var/log/getmygeo.log`; в `init.d` по умолчанию `stderr`).
-- `-format <text|json>` — переопределение формата логов.
-- `-debug` — включение отладочного уровня логов.
-- `--no-drop-privs` — отключение разделения привилегий.
-- `--user <имя>` — переопределение `daemon_user`.
-
-Команды:
+Режимы бинарника `getmygeo`:
 
 - `daemon` — запуск фоновой службы.
-- `call <метод> [аргументы]` — вызов RPC-метода через локальный сокет.
-- `rpcd` — работа в режиме JSON-RPC для `rpcd` через stdin/stdout.
-- `check` — проверка конфигурации, доступа к каталогам песочницы, разделения привилегий и хуков.
-- `version` — вывод сведений о сборке.
+- `call <метод> [json]` — обращение к работающему демону по сокету.
+- `help [команда]` — список зарегистрированных команд.
+- `rpcd` — мост для LuCI через stdin/stdout.
+- `check` — диагностика конфигурации и окружения.
+- `check-update` — проверка новых релизов на GitHub.
+- `version` — сведения о сборке.
 
-## Конфигурация
+---
 
-Конфигурация хранится в `/etc/config/getmygeo` (формат UCI). Пример приведён в [`getmygeo/openwrt/config.sample`](getmygeo/openwrt/config.sample).
+## Отдельный бинарник (`getmygeo-cli`)
 
-Основные секции:
+Самостоятельная one-shot утилита без демона, сокетов, UCI, планировщика, хуков и `state.json`. Поддерживает общий флаг `-debug` и команды:
 
-- `config global` — расписание (`auto_update`, `update_on_boot`, `update_interval`, `timezone`), сеть (`proxy`, `user_agent`, `timeout`, `retries`, `max_download_mb`), лимиты обработки (`max_drop_pct`, `chunk_mem_mb`, `max_tmp_mb`) и `daemon_user`.
-- `config sandbox` — разрешённые каталоги: `path_tmp_dir`, `path_output_dir`, `path_configs_dir`, `path_state_dir` и опциональный `path_input_dir` (только для чтения). Несколько путей задаются через запятую или повторяющимися строками `list`.
-- `config database` — описание списков (`name`, `enabled`, `url`, `type`, `output_type`, `path`, `tag`, `interval`, `timezone`, `at`) и дополнительные параметры (`proxy`, `user_agent`, `header`, `source`, `select_tag`, `attr_filter`, `include`, `exclude`, `aggregate`, `split_mode`, `format_version`, `format_target`).
-- `config group` — именованные группы (`list member`).
-- `config hook` — действия после обновления (`service`, `dae`, `shell`, `script`). Редактируются в UCI с правами `root`.
+- `convert` — скачать или прочитать локальные источники, объединить, отфильтровать и записать результат в любой из 9 форматов.
+- `inspect` — посмотреть теги и выгрузить правила из `.dat` либо найти правило по одному или нескольким файлам любого поддерживаемого формата (`--find`).
+- `fetch` — скачать HTTP(S) URL в файл (атомарно) или `stdout` с лимитом размера.
+- `ping-proxy` — проверить TCP-доступность и реальный исходящий HTTPS-запрос через прокси.
+- `check-update` — проверить наличие нового релиза на GitHub.
+- `version` — сведения о сборке.
 
-Метаданные (ETag, Last-Modified, SHA-256, исходный формат, счётчики записей, временные метки, последняя ошибка) сохраняются в `state.json` внутри `path_state_dir`. Содержимое списков в `state.json` не кэшируется.
+---
 
-## Веб-интерфейс
+## Веб-интерфейс LuCI (`luci-app-getmygeo`)
 
-Разделы меню LuCI:
+Архитектурно-независимый пакет (`PKGARCH=all`), зависит от `getmygeo` и `luci-base`. Добавляет раздел `Services → GetMyGeo` с четырьмя вкладками:
 
-- `Services -> GetMyGeo -> Lists` — состояние списков, ручное обновление, создание и редактирование списков, управление группами.
-- `Services -> GetMyGeo -> Configuration` — общие настройки, каталоги песочницы, хуки и версия демона. Изменения сохраняются через LuCI UCI с вызовом `daemon.reload`. После изменения путей песочницы или `daemon_user` требуется перезапуск службы `getmygeo`.
+- **Lists** — состояние списков, ручное обновление, создание/редактирование/удаление списков и групп.
+- **Inspect** — просмотр тегов и правил в файлах, а также поиск по скомпилированным спискам.
+- **Configuration** — редактирование UCI-настроек и проверка прокси; изменения применяются с вызовом `daemon.reload` (после смены путей песочницы или `daemon_user` нужен перезапуск службы).
+- **About** — сведения о версии, проверка обновлений, статистика и диагностика.
+
+---
 
 ## Лицензия
 

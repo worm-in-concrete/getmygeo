@@ -89,7 +89,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "Usage: getmygeo-cli [-debug] <command> [flags]")
 	fmt.Fprintln(os.Stderr, "")
 	fmt.Fprintln(os.Stderr, "Standalone one-shot tool (no daemon, sockets, hooks, or state.json):")
-	fmt.Fprintln(os.Stderr, "  inspect      inspect tags or extract rules from a .dat file")
+	fmt.Fprintln(os.Stderr, "  inspect      inspect .dat tags/rules or search rules across supported formats")
 	fmt.Fprintln(os.Stderr, "  convert      fetch/convert/merge geo lists directly via pipeline")
 	fmt.Fprintln(os.Stderr, "  fetch        download a URL to a file or stdout with size limit")
 	fmt.Fprintln(os.Stderr, "  ping-proxy   check proxy TCP reachability and outbound HTTPS probe")
