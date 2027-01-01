@@ -21,7 +21,7 @@
 | `json` | `.json` | `3` | `1`–`3` | JSON rule-set for sing-box (`{ "version": N, "rules": [...] }`) |
 | `dnsmasq` | `.conf` | — | — | Domain rules only (`domain`, `full`); CIDR, keyword, and regexp are skipped |
 | `nftables` | `.nft` | — | — | `nftables` set definition |
-| `adblock` | `.txt` | — | — | Domain rules only as `||domain^`; CIDR, keyword, and regexp are skipped |
+| `adblock` | `.txt` | — | — | Domain rules only as <code>&#124;&#124;domain^</code>; CIDR, keyword, and regexp are skipped |
 | `mihomo` | `.yaml` | — | — | Mihomo YAML `payload:` rule list (written with stdlib, no external YAML library) |
 
 Input format is detected automatically from HTTP headers, file contents (magic bytes / structure), or URL extension.
