@@ -9,9 +9,6 @@ on:
       - 'LICENSE'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
   release:
     types: [published]
   workflow_dispatch:
@@ -28,13 +25,40 @@ jobs:
         working-directory: getmygeo
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Check if non-docs files changed
+        id: scope
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only --no-renames HEAD^1 HEAD 2>/dev/null || true)"
+          if [ -z "$changed" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_docs="$(printf '%s\n' "$changed" | grep -vE '(\.md$|^LICENSE$)' || true)"
+          if [ -n "$non_docs" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Docs-only PR detected; skipping Go checks."
+          fi
 
       - uses: actions/setup-go@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           go-version: '1.27.5'
           cache: false
 
       - name: Check formatting (gofmt)
+        if: steps.scope.outputs.run == 'true'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -44,12 +68,15 @@ jobs:
           fi
 
       - name: go vet
+        if: steps.scope.outputs.run == 'true'
         run: go vet ./...
 
       - name: go test -race
+        if: steps.scope.outputs.run == 'true'
         run: go test -race -v ./...
 
       - name: Build host (linux/amd64)
+        if: steps.scope.outputs.run == 'true'
         run: |
           major="$(tr -d '[:space:]' < ../VERSION 2>/dev/null || echo 0)"
           commit="$(git rev-parse --short HEAD)"
@@ -64,7 +91,7 @@ jobs:
           CGO_ENABLED=0 go build -ldflags "$ldflags" -o /tmp/getmygeo-cli-amd64 ./cmd/getmygeo-cli
 
       - name: Cross-compile (linux/arm64)
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/')
+        if: steps.scope.outputs.run == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'release' || startsWith(github.ref, 'refs/tags/'))
         run: |
           major="$(tr -d '[:space:]' < ../VERSION 2>/dev/null || echo 0)"
           commit="$(git rev-parse --short HEAD)"
@@ -86,18 +113,47 @@ jobs:
         working-directory: web
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      - name: Check if non-docs files changed
+        id: scope
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only --no-renames HEAD^1 HEAD 2>/dev/null || true)"
+          if [ -z "$changed" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_docs="$(printf '%s\n' "$changed" | grep -vE '(\.md$|^LICENSE$)' || true)"
+          if [ -n "$non_docs" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Docs-only PR detected; skipping Web checks."
+          fi
 
       - uses: actions/setup-node@v7
+        if: steps.scope.outputs.run == 'true'
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
 
       - name: Install dependencies
+        if: steps.scope.outputs.run == 'true'
         run: npm ci
 
       - name: Run core tests and wrapped dev build test
+        if: steps.scope.outputs.run == 'true'
         run: npm run test:all
 
       - name: Production build
+        if: steps.scope.outputs.run == 'true'
         run: npm run build
