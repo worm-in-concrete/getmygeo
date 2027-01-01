@@ -334,6 +334,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/release-howto.md
       - name: Download built package artifacts
         uses: actions/download-artifact@v8
         with:
@@ -391,4 +394,14 @@ jobs:
             fi
             echo "Creating release ${tag} (prerelease=${IS_PRERELEASE})"
             gh release create "$tag" release-assets/* "${args[@]}"
+          fi
+          body="$(gh release view "$tag" --repo "$REPO" --json body -q .body || true)"
+          if ! printf '%s' "$body" | grep -qF "### Quick Install (OpenWrt)"; then
+            {
+              cat .github/release-howto.md
+              if [ -n "$body" ]; then
+                printf '\n---\n\n%s\n' "$body"
+              fi
+            } > /tmp/release-notes.md
+            gh release edit "$tag" --repo "$REPO" --notes-file /tmp/release-notes.md
           fi

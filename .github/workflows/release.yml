@@ -73,3 +73,13 @@ jobs:
             args+=(--prerelease)
           fi
           gh "${args[@]}"
+          body="$(gh release view "$next_tag" --json body -q .body || true)"
+          if ! printf '%s' "$body" | grep -qF "### Quick Install (OpenWrt)"; then
+            {
+              cat .github/release-howto.md
+              if [ -n "$body" ]; then
+                printf '\n---\n\n%s\n' "$body"
+              fi
+            } > /tmp/release-notes.md
+            gh release edit "$next_tag" --notes-file /tmp/release-notes.md
+          fi

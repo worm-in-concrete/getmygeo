@@ -20,14 +20,15 @@ const (
 	RepoURL     = "https://github.com/" + RepoOwner + "/" + RepoName
 	ReleasesURL = RepoURL + "/releases"
 	IssuesURL   = RepoURL + "/issues"
+
 	// DefaultTimeout bounds outbound update checks.
 	DefaultTimeout = 8 * time.Second
-	maxBodyBytes   = 64 * 1024
+	maxBodyBytes   = 1024 * 1024
 )
 
-// latestReleaseAPI is the fixed GitHub Releases API endpoint; overridden only
+// releasesAPI is the fixed GitHub Releases API endpoint; overridden only
 // in unit tests so CI runs offline.
-var latestReleaseAPI = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases/latest"
+var releasesAPI = "https://api.github.com/repos/" + RepoOwner + "/" + RepoName + "/releases?per_page=10"
 
 // SemVer holds numeric major.minor.patch components parsed from a release tag.
 type SemVer struct {
@@ -41,6 +42,7 @@ type UpdateInfo struct {
 	Current         string `json:"current"`
 	Latest          string `json:"latest,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
+	IsPrerelease    bool   `json:"is_prerelease,omitempty"`
 	IsDev           bool   `json:"is_dev,omitempty"`
 	NoReleases      bool   `json:"no_releases,omitempty"`
 	ReleaseURL      string `json:"release_url,omitempty"`
@@ -135,11 +137,45 @@ type githubRelease struct {
 	TagName     string `json:"tag_name"`
 	HTMLURL     string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
+	Prerelease  bool   `json:"prerelease"`
+	Draft       bool   `json:"draft"`
 }
 
-// CheckLatest queries the official GitHub latest release endpoint and compares
-// it with current. If no release exists yet (HTTP 404), it returns NoReleases=true
-// with a nil error.
+func selectLatestRelease(releases []githubRelease) (githubRelease, bool) {
+	var (
+		best       githubRelease
+		hasBest    bool
+		hasBestVer bool
+	)
+	for _, rel := range releases {
+		if rel.Draft || strings.TrimSpace(rel.TagName) == "" {
+			continue
+		}
+		_, okVer := Parse(rel.TagName)
+		if !hasBest {
+			best = rel
+			hasBest = true
+			hasBestVer = okVer
+			continue
+		}
+		if okVer && !hasBestVer {
+			best = rel
+			hasBestVer = true
+			continue
+		}
+		if okVer && hasBestVer {
+			cmp, ok := Compare(best.TagName, rel.TagName)
+			if ok && (cmp < 0 || (cmp == 0 && best.Prerelease && !rel.Prerelease)) {
+				best = rel
+			}
+		}
+	}
+	return best, hasBest
+}
+
+// CheckLatest queries GitHub Releases (including pre-releases, excluding drafts)
+// and compares the newest release with current. If no published release exists
+// yet, it returns NoReleases=true with a nil error.
 func CheckLatest(ctx context.Context, client *http.Client, current string) (UpdateInfo, error) {
 	if client == nil {
 		client = &http.Client{Timeout: DefaultTimeout}
@@ -160,7 +196,7 @@ func CheckLatest(ctx context.Context, client *http.Client, current string) (Upda
 	reqCtx, cancel := context.WithTimeout(ctx, DefaultTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, latestReleaseAPI, nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, releasesAPI, nil)
 	if err != nil {
 		return info, err
 	}
@@ -191,16 +227,21 @@ func CheckLatest(ctx context.Context, client *http.Client, current string) (Upda
 		return info, fmt.Errorf("release response exceeded %d bytes", maxBodyBytes)
 	}
 
-	var rel githubRelease
-	if err := json.Unmarshal(body, &rel); err != nil {
+	var releases []githubRelease
+	if err := json.Unmarshal(body, &releases); err != nil {
 		return info, fmt.Errorf("parse release response: %w", err)
 	}
-	latest := strings.TrimSpace(rel.TagName)
-	if latest == "" {
+
+	rel, ok := selectLatestRelease(releases)
+	if !ok {
 		info.NoReleases = true
 		return info, nil
 	}
-	info.Latest = strings.TrimPrefix(latest, "v")
+
+	latest := strings.TrimPrefix(strings.TrimSpace(rel.TagName), "v")
+	latest = strings.TrimPrefix(latest, "V")
+	info.Latest = latest
+	info.IsPrerelease = rel.Prerelease
 	info.ReleaseURL = SafeReleaseURL(rel.HTMLURL)
 	info.PublishedAt = strings.TrimSpace(rel.PublishedAt)
 

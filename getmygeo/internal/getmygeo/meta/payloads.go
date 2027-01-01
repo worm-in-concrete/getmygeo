@@ -38,6 +38,7 @@ type CheckUpdateResponse struct {
 	Current         string `json:"current"`
 	Latest          string `json:"latest,omitempty"`
 	UpdateAvailable bool   `json:"update_available"`
+	IsPrerelease    bool   `json:"is_prerelease,omitempty"`
 	IsDev           bool   `json:"is_dev,omitempty"`
 	NoReleases      bool   `json:"no_releases,omitempty"`
 	ReleaseURL      string `json:"release_url,omitempty"`
