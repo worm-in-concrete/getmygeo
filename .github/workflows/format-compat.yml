@@ -188,7 +188,7 @@ jobs:
             echo "}"
           } > "$work/wrapped.nft"
           cat "$work/wrapped.nft"
-          nft -c -f "$work/wrapped.nft"
+          sudo nft -c -f "$work/wrapped.nft"
           echo "nftables OK"
 
           echo "=== 8. adblock ==="
