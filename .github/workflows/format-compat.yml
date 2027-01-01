@@ -221,7 +221,7 @@ jobs:
           rules:
             - RULE-SET,compat_classical,DIRECT
           EOF
-          "$mh" -t -d "$work/mh-home" -f "$work/mihomo-test.yaml"
+          "$mh" -t -d "$work" -f "$work/mihomo-test.yaml"
           echo "mihomo YAML OK"
 
           echo "=== 5. dat (Xray load test + independent protobuf wire decode) ==="
