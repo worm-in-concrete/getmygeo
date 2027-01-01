@@ -271,6 +271,7 @@ jobs:
 
               # 3. Build luci-app-getmygeo (PKGARCH=all) once with the first staged binary
               #    to satisfy LUCI_DEPENDS=+getmygeo +luci-base, then discard that getmygeo copy.
+              mkdir -p /feed/getmygeo/files/usr/bin
               first_arch="$(echo "$ARCH_LIST" | awk "{print \$1}")"
               cp "/bins/${first_arch}/getmygeo" /feed/getmygeo/files/usr/bin/getmygeo
               make package/luci-app-getmygeo/compile V=s -j"$(nproc)"
