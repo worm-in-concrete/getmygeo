@@ -110,27 +110,30 @@ jobs:
           xr=/tmp/validators/xray
 
           # Helper: verify sing-box domain/ip JSON matches the exact expected rule sets.
+          # sing-box decompile emits single-item fields as bare strings instead of arrays.
           check_sb_domain_json() {
             local file="$1" ver="$2"
             jq -e --argjson ver "$ver" '
+              def vals($k): [.rules[] | .[$k] | if . == null then [] elif type == "array" then . else [.] end] | add // [] | sort;
               .version == $ver and
-              (([.rules[].domain // []] | add // [] | sort) == ["api.example.org"]) and
-              (([.rules[].domain_suffix // []] | add // [] | sort) == ["example.com"]) and
-              (([.rules[].domain_keyword // []] | add // [] | sort) == ["tracker"]) and
-              (([.rules[].domain_regex // []] | add // [] | sort) == ["^ad\\..*\\.net$"]) and
-              (([.rules[].ip_cidr // []] | add // []) == [])
+              (vals("domain") == ["api.example.org"]) and
+              (vals("domain_suffix") == ["example.com"]) and
+              (vals("domain_keyword") == ["tracker"]) and
+              (vals("domain_regex") == ["^ad\\..*\\.net$"]) and
+              (vals("ip_cidr") == [])
             ' "$file" >/dev/null || { echo "Mismatch in $file:"; cat "$file"; exit 1; }
           }
 
           check_sb_ip_json() {
             local file="$1" ver="$2"
             jq -e --argjson ver "$ver" '
+              def vals($k): [.rules[] | .[$k] | if . == null then [] elif type == "array" then . else [.] end] | add // [] | sort;
               .version == $ver and
-              (([.rules[].ip_cidr // []] | add // [] | sort) == ["1.1.1.0/24", "2001:db8::/32", "8.8.8.8/32"]) and
-              (([.rules[].domain // []] | add // []) == []) and
-              (([.rules[].domain_suffix // []] | add // []) == []) and
-              (([.rules[].domain_keyword // []] | add // []) == []) and
-              (([.rules[].domain_regex // []] | add // []) == [])
+              (vals("ip_cidr") == ["1.1.1.0/24", "2001:db8::/32", "8.8.8.8/32"]) and
+              (vals("domain") == []) and
+              (vals("domain_suffix") == []) and
+              (vals("domain_keyword") == []) and
+              (vals("domain_regex") == [])
             ' "$file" >/dev/null || { echo "Mismatch in $file:"; cat "$file"; exit 1; }
           }
 
