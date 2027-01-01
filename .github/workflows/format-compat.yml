@@ -111,11 +111,13 @@ jobs:
 
           # Helper: verify sing-box domain/ip JSON matches the exact expected rule sets.
           # sing-box decompile emits single-item fields as bare strings instead of arrays.
+          # When mode is "exact", version must equal ver; when "atmost", 1 <= version <= ver
+          # (sing-box compile minimizes the output SRS version when no v3-only fields exist).
           check_sb_domain_json() {
-            local file="$1" ver="$2"
-            jq -e --argjson ver "$ver" '
+            local file="$1" ver="$2" mode="${3:-exact}"
+            jq -e --argjson ver "$ver" --arg mode "$mode" '
               def vals($k): [.rules[] | .[$k] | if . == null then [] elif type == "array" then . else [.] end] | add // [] | sort;
-              .version == $ver and
+              (if $mode == "atmost" then (.version >= 1 and .version <= $ver) else (.version == $ver) end) and
               (vals("domain") == ["api.example.org"]) and
               (vals("domain_suffix") == ["example.com"]) and
               (vals("domain_keyword") == ["tracker"]) and
@@ -125,10 +127,10 @@ jobs:
           }
 
           check_sb_ip_json() {
-            local file="$1" ver="$2"
-            jq -e --argjson ver "$ver" '
+            local file="$1" ver="$2" mode="${3:-exact}"
+            jq -e --argjson ver "$ver" --arg mode "$mode" '
               def vals($k): [.rules[] | .[$k] | if . == null then [] elif type == "array" then . else [.] end] | add // [] | sort;
-              .version == $ver and
+              (if $mode == "atmost" then (.version >= 1 and .version <= $ver) else (.version == $ver) end) and
               (vals("ip_cidr") == ["1.1.1.0/24", "2001:db8::/32", "8.8.8.8/32"]) and
               (vals("domain") == []) and
               (vals("domain_suffix") == []) and
@@ -155,13 +157,13 @@ jobs:
             check_sb_domain_json "$work/d-v${v}.json" "$v"
             "$sb" rule-set compile "$work/d-v${v}.json" -o "$work/d-v${v}.compiled.srs"
             "$sb" rule-set decompile "$work/d-v${v}.compiled.srs" -o "$work/d-v${v}.rt.json"
-            check_sb_domain_json "$work/d-v${v}.rt.json" "$v"
+            check_sb_domain_json "$work/d-v${v}.rt.json" "$v" atmost
 
             "$cli" convert --in "$work/ips.txt" --type ip --to json --format-version "$v" --out "$work/i-v${v}.json"
             check_sb_ip_json "$work/i-v${v}.json" "$v"
             "$sb" rule-set compile "$work/i-v${v}.json" -o "$work/i-v${v}.compiled.srs"
             "$sb" rule-set decompile "$work/i-v${v}.compiled.srs" -o "$work/i-v${v}.rt.json"
-            check_sb_ip_json "$work/i-v${v}.rt.json" "$v"
+            check_sb_ip_json "$work/i-v${v}.rt.json" "$v" atmost
           done
           echo "json OK"
 
