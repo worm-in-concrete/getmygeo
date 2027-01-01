@@ -166,6 +166,7 @@ export function renderPage(opts) {
 
         var latestStr = formatVerDisplay(d.latest);
         var currentStr = formatVerDisplay(d.current);
+        var isPre = !!d.is_prerelease;
 
         if (d.no_releases) {
             updateBadgeEl.className = 'gmg-about__badge';
@@ -175,20 +176,22 @@ export function renderPage(opts) {
             updateBannerEl.classList.add('gmg-about__banner--warn');
             updateBadgeEl.className = 'gmg-about__badge gmg-about__badge--warn';
             updateBadgeEl.textContent = tr('Dev build');
-            updateMsgEl.textContent = tr('Development build') + (latestStr ? ' · ' + tr('latest release: ') + latestStr : '') + '.';
-            appendReleaseLink(d.release_url, tr('View release'));
+            updateMsgEl.textContent = tr('Development build') + (latestStr ? ' · ' + (isPre ? tr('latest pre-release: ') : tr('latest release: ')) + latestStr : '') + '.';
+            appendReleaseLink(d.release_url, isPre ? tr('View pre-release') : tr('View release'));
         } else if (d.update_available) {
             updateBannerEl.classList.add('gmg-about__banner--warn');
             updateBadgeEl.className = 'gmg-about__badge gmg-about__badge--warn';
-            updateBadgeEl.textContent = tr('Outdated');
+            updateBadgeEl.textContent = isPre ? tr('Pre-release') : tr('Outdated');
             updateMsgEl.appendChild(h('span', { 'class': 'gmg-about__ver-diff' }, (currentStr || '?') + ' → ' + (latestStr || '?')));
-            updateMsgEl.appendChild(h('span', {}, tr('New release is available.')));
-            appendReleaseLink(d.release_url, tr('Download release'), true);
+            updateMsgEl.appendChild(h('span', {}, isPre
+                ? tr('New pre-release is available. Warning: this is a pre-release build.')
+                : tr('New release is available.')));
+            appendReleaseLink(d.release_url, isPre ? tr('Download pre-release') : tr('Download release'), true);
         } else {
             updateBannerEl.classList.add('gmg-about__banner--ok');
             updateBadgeEl.className = 'gmg-about__badge gmg-about__badge--ok';
             updateBadgeEl.textContent = tr('Up to date');
-            updateMsgEl.textContent = tr('You are running the latest release') + (latestStr ? ' (' + latestStr + ')' : '') + '.';
+            updateMsgEl.textContent = (isPre ? tr('You are running the latest pre-release') : tr('You are running the latest release')) + (latestStr ? ' (' + latestStr + ')' : '') + '.';
         }
         updateTimeEl.textContent = formatClock(new Date());
     }

@@ -1444,17 +1444,24 @@ func runCheckUpdate() {
 		os.Exit(1)
 	}
 	fmt.Printf("current: %s\n", info.Current)
+	preTag := ""
+	if info.IsPrerelease {
+		preTag = " (pre-release)"
+	}
 	switch {
 	case info.NoReleases:
 		fmt.Printf("status:  no releases published yet\n")
 	case info.IsDev:
-		fmt.Printf("latest:  v%s\n", info.Latest)
+		fmt.Printf("latest:  v%s%s\n", info.Latest, preTag)
 		fmt.Printf("status:  dev build\n")
+	case info.UpdateAvailable && info.IsPrerelease:
+		fmt.Printf("latest:  v%s%s\n", info.Latest, preTag)
+		fmt.Printf("status:  update available (warning: pre-release build)\n")
 	case info.UpdateAvailable:
 		fmt.Printf("latest:  v%s\n", info.Latest)
 		fmt.Printf("status:  update available\n")
 	default:
-		fmt.Printf("latest:  v%s\n", info.Latest)
+		fmt.Printf("latest:  v%s%s\n", info.Latest, preTag)
 		fmt.Printf("status:  up to date\n")
 	}
 	if info.ReleaseURL != "" {

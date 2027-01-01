@@ -259,11 +259,38 @@ return view.extend({
                     return Promise.resolve();
                 };
 
+                var hasPendingChanges = function (changes) {
+                    if (!changes || typeof changes !== 'object') return false;
+                    return Object.keys(changes).some(function (pkg) {
+                        return Array.isArray(changes[pkg]) && changes[pkg].length > 0;
+                    });
+                };
+
+                var isNoDataApplyError = function (err) {
+                    if (!err) return false;
+                    var msg = (err.message || String(err));
+                    return err.code === 5 || /\bubus code 5\b|No data received/i.test(msg);
+                };
+
                 var savePromise = uci.save().then(function () {
                     if (!apply) {
                         return refreshChangesBadge();
                     }
-                    return uci.apply().then(function () {
+                    return Promise.resolve(
+                        typeof uci.changes === 'function' ? uci.changes() : null
+                    ).catch(function () {
+                        return null;
+                    }).then(function (changes) {
+                        if (changes !== null && !hasPendingChanges(changes)) {
+                            return Promise.resolve();
+                        }
+                        return uci.apply().catch(function (err) {
+                            if (isNoDataApplyError(err)) {
+                                return;
+                            }
+                            throw err;
+                        });
+                    }).then(function () {
                         if (typeof uci.unload === 'function') {
                             uci.unload('getmygeo');
                         }

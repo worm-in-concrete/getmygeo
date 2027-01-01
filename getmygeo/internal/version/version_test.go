@@ -49,10 +49,14 @@ func TestSafeReleaseURL(t *testing.T) {
 
 func TestCheckLatest(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/latest":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"tag_name":"v0.5","html_url":"https://github.com/worm-in-concrete/getmygeo/releases/tag/v0.5","published_at":"2026-12-28T00:00:00Z"}`))
+		case "/stable":
+			_, _ = w.Write([]byte(`[{"tag_name":"v0.5","html_url":"https://github.com/worm-in-concrete/getmygeo/releases/tag/v0.5","published_at":"2026-12-28T00:00:00Z","prerelease":false,"draft":false}]`))
+		case "/prerelease":
+			_, _ = w.Write([]byte(`[{"tag_name":"v0.7","prerelease":true,"draft":true},{"tag_name":"v0.6","html_url":"https://github.com/worm-in-concrete/getmygeo/releases/tag/v0.6","published_at":"2026-12-29T00:00:00Z","prerelease":true,"draft":false},{"tag_name":"v0.5","html_url":"https://github.com/worm-in-concrete/getmygeo/releases/tag/v0.5","published_at":"2026-12-28T00:00:00Z","prerelease":false,"draft":false}]`))
+		case "/empty-list":
+			_, _ = w.Write([]byte(`[{"tag_name":"v0.9","draft":true}]`))
 		case "/empty":
 			w.WriteHeader(http.StatusNotFound)
 		default:
@@ -61,27 +65,53 @@ func TestCheckLatest(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	orig := latestReleaseAPI
-	defer func() { latestReleaseAPI = orig }()
+	orig := releasesAPI
+	defer func() { releasesAPI = orig }()
 
-	latestReleaseAPI = srv.URL + "/latest"
+	releasesAPI = srv.URL + "/stable"
 	info, err := CheckLatest(context.Background(), srv.Client(), "0.4")
 	if err != nil {
-		t.Fatalf("CheckLatest: %v", err)
+		t.Fatalf("CheckLatest(stable): %v", err)
 	}
-	if !info.UpdateAvailable || info.Latest != "0.5" || info.IsDev {
-		t.Fatalf("unexpected info: %+v", info)
+	if !info.UpdateAvailable || info.IsPrerelease || info.Latest != "0.5" || info.IsDev {
+		t.Fatalf("unexpected stable info: %+v", info)
+	}
+
+	releasesAPI = srv.URL + "/prerelease"
+	preInfo, err := CheckLatest(context.Background(), srv.Client(), "0.5")
+	if err != nil {
+		t.Fatalf("CheckLatest(prerelease): %v", err)
+	}
+	if !preInfo.UpdateAvailable || !preInfo.IsPrerelease || preInfo.Latest != "0.6" || preInfo.IsDev {
+		t.Fatalf("unexpected preInfo: %+v", preInfo)
+	}
+
+	curPre, err := CheckLatest(context.Background(), srv.Client(), "0.6")
+	if err != nil {
+		t.Fatalf("CheckLatest(current prerelease): %v", err)
+	}
+	if curPre.UpdateAvailable || !curPre.IsPrerelease || curPre.Latest != "0.6" {
+		t.Fatalf("unexpected curPre: %+v", curPre)
 	}
 
 	devInfo, err := CheckLatest(context.Background(), srv.Client(), "dev")
 	if err != nil {
 		t.Fatalf("CheckLatest(dev): %v", err)
 	}
-	if !devInfo.IsDev || devInfo.UpdateAvailable || devInfo.Latest != "0.5" {
+	if !devInfo.IsDev || devInfo.UpdateAvailable || !devInfo.IsPrerelease || devInfo.Latest != "0.6" {
 		t.Fatalf("unexpected devInfo: %+v", devInfo)
 	}
 
-	latestReleaseAPI = srv.URL + "/empty"
+	releasesAPI = srv.URL + "/empty-list"
+	noDrafts, err := CheckLatest(context.Background(), srv.Client(), "0.4")
+	if err != nil {
+		t.Fatalf("CheckLatest(draft-only): %v", err)
+	}
+	if !noDrafts.NoReleases || noDrafts.UpdateAvailable {
+		t.Fatalf("unexpected noDrafts: %+v", noDrafts)
+	}
+
+	releasesAPI = srv.URL + "/empty"
 	noRel, err := CheckLatest(context.Background(), srv.Client(), "0.4")
 	if err != nil {
 		t.Fatalf("CheckLatest(404): %v", err)

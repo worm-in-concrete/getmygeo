@@ -142,17 +142,24 @@ func runCheckUpdate(ctx context.Context, args []string, stdout, stderr io.Writer
 		return 0
 	}
 	fmt.Fprintf(stdout, "current: %s\n", info.Current)
+	preTag := ""
+	if info.IsPrerelease {
+		preTag = " (pre-release)"
+	}
 	switch {
 	case info.NoReleases:
 		fmt.Fprintf(stdout, "status:  no releases published yet\n")
 	case info.IsDev:
-		fmt.Fprintf(stdout, "latest:  v%s\n", info.Latest)
+		fmt.Fprintf(stdout, "latest:  v%s%s\n", info.Latest, preTag)
 		fmt.Fprintf(stdout, "status:  dev build\n")
+	case info.UpdateAvailable && info.IsPrerelease:
+		fmt.Fprintf(stdout, "latest:  v%s%s\n", info.Latest, preTag)
+		fmt.Fprintf(stdout, "status:  update available (warning: pre-release build)\n")
 	case info.UpdateAvailable:
 		fmt.Fprintf(stdout, "latest:  v%s\n", info.Latest)
 		fmt.Fprintf(stdout, "status:  update available\n")
 	default:
-		fmt.Fprintf(stdout, "latest:  v%s\n", info.Latest)
+		fmt.Fprintf(stdout, "latest:  v%s%s\n", info.Latest, preTag)
 		fmt.Fprintf(stdout, "status:  up to date\n")
 	}
 	if info.ReleaseURL != "" {
