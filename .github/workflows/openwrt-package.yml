@@ -58,7 +58,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
       - name: Resolve version, target architectures, and OpenWrt branches
         id: meta
         env:
@@ -67,7 +66,6 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-
           ver="$INPUT_VERSION"
           if [ -z "$ver" ]; then
             git fetch --tags --force
@@ -76,14 +74,12 @@ jobs:
             ver="${ver:-0.1.0}"
           fi
           ver="${ver#v}"
-
           case "$ver" in
             *[!0-9A-Za-z._-]*|"")
               echo "Invalid version: $ver" >&2
               exit 1
               ;;
           esac
-
           case "$INPUT_TARGET" in
             aarch64_generic)
               targets='[{"sdk_arch":"aarch64_generic","goarch":"arm64","goarm":"","gomips":""}]'
@@ -117,7 +113,6 @@ jobs:
               exit 1
               ;;
           esac
-
           case "$INPUT_BRANCH" in
             openwrt-24.10)
               branches='[{"format":"ipk","branch":"openwrt-24.10"}]'
@@ -133,133 +128,203 @@ jobs:
               exit 1
               ;;
           esac
-
           echo "Resolved version=${ver}, target=${INPUT_TARGET}, branch=${INPUT_BRANCH}"
           echo "version=${ver}" >> "$GITHUB_OUTPUT"
           echo "targets=${targets}" >> "$GITHUB_OUTPUT"
           echo "branches=${branches}" >> "$GITHUB_OUTPUT"
 
   stage:
-    name: Build binary & LuCI assets (${{ matrix.target.sdk_arch }})
+    name: Build binaries (all targets) & LuCI assets
     needs: prepare
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
     steps:
       - uses: actions/checkout@v7
-
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.5'
           cache: false
-
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: web/package-lock.json
-
-      - name: Cross-compile getmygeo
+      - name: Cross-compile getmygeo for selected targets (shared Go cache)
         working-directory: getmygeo
         env:
           CGO_ENABLED: '0'
           GOOS: linux
-          GOARCH: ${{ matrix.target.goarch }}
-          TARGET_GOARM: ${{ matrix.target.goarm }}
-          TARGET_GOMIPS: ${{ matrix.target.gomips }}
           PKG_VER: ${{ needs.prepare.outputs.version }}
+          TARGETS_JSON: ${{ needs.prepare.outputs.targets }}
         run: |
-          if [ -n "$TARGET_GOARM" ]; then export GOARM="$TARGET_GOARM"; fi
-          if [ -n "$TARGET_GOMIPS" ]; then export GOMIPS="$TARGET_GOMIPS"; fi
+          set -euo pipefail
           commit="$(git rev-parse --short HEAD)"
           bdate="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          mkdir -p ../openwrt/getmygeo/files/usr/bin
-          go build -trimpath \
-            -ldflags "-s -w -X main.buildVersion=${PKG_VER} -X main.buildCommit=${commit} -X main.buildDate=${bdate}" \
-            -o ../openwrt/getmygeo/files/usr/bin/getmygeo ./cmd/getmygeo
-
-      - name: Build LuCI web assets
+          ldflags="-s -w -X main.buildVersion=${PKG_VER} -X main.buildCommit=${commit} -X main.buildDate=${bdate}"
+          jq -c '.[]' <<< "$TARGETS_JSON" | while read -r t; do
+            arch="$(jq -r '.sdk_arch' <<< "$t")"
+            goarch="$(jq -r '.goarch' <<< "$t")"
+            goarm="$(jq -r '.goarm' <<< "$t")"
+            gomips="$(jq -r '.gomips' <<< "$t")"
+            echo "=== Building getmygeo for ${arch} (GOARCH=${goarch} GOARM=${goarm:-none} GOMIPS=${gomips:-none}) ==="
+            mkdir -p "../staged/bins/${arch}"
+            (
+              export GOARCH="$goarch"
+              if [ -n "$goarm" ]; then export GOARM="$goarm"; else unset GOARM; fi
+              if [ -n "$gomips" ]; then export GOMIPS="$gomips"; else unset GOMIPS; fi
+              go build -trimpath -ldflags "$ldflags" \
+                -o "../staged/bins/${arch}/getmygeo" ./cmd/getmygeo
+            )
+          done
+      - name: Build LuCI web assets (once)
         working-directory: web
         run: |
           npm ci
           npm run build
-
-      - name: Stage OpenWrt package files
+      - name: Stage OpenWrt feed skeletons
         env:
           PKG_VER: ${{ needs.prepare.outputs.version }}
         run: |
-          # Daemon package files
-          # Note: GitHub Actions artifacts do not preserve Unix executable bits,
-          # so openwrt/getmygeo/Makefile installs binaries with $(INSTALL_BIN)
-          # (0755) and configs with $(INSTALL_CONF).
-          mkdir -p openwrt/getmygeo/files/etc/init.d \
-                   openwrt/getmygeo/files/etc/config \
-                   openwrt/getmygeo/files/etc/default \
-                   openwrt/getmygeo/files/usr/libexec/rpcd
-          cp getmygeo/openwrt/init.d/getmygeo openwrt/getmygeo/files/etc/init.d/getmygeo
-          cp getmygeo/openwrt/config.sample openwrt/getmygeo/files/etc/config/getmygeo
-          cp getmygeo/openwrt/default/getmygeo openwrt/getmygeo/files/etc/default/getmygeo
-          cp getmygeo/openwrt/rpcd/getmygeo openwrt/getmygeo/files/usr/libexec/rpcd/getmygeo
+          set -euo pipefail
+          mkdir -p staged/feed/getmygeo/files/etc/init.d \
+                   staged/feed/getmygeo/files/etc/config \
+                   staged/feed/getmygeo/files/etc/default \
+                   staged/feed/getmygeo/files/usr/libexec/rpcd \
+                   staged/feed/getmygeo/files/usr/bin
+          cp openwrt/getmygeo/Makefile staged/feed/getmygeo/Makefile
+          cp getmygeo/openwrt/init.d/getmygeo staged/feed/getmygeo/files/etc/init.d/getmygeo
+          cp getmygeo/openwrt/config.sample staged/feed/getmygeo/files/etc/config/getmygeo
+          cp getmygeo/openwrt/default/getmygeo staged/feed/getmygeo/files/etc/default/getmygeo
+          cp getmygeo/openwrt/rpcd/getmygeo staged/feed/getmygeo/files/usr/libexec/rpcd/getmygeo
 
-          # LuCI package files (matches web/deploy.ps1 layout)
-          mkdir -p openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo \
-                   openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo \
-                   openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d \
-                   openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d
-          cp web/dist/api.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/api.js
-          cp web/dist/build-hash.txt openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/build-hash.txt
-          cp web/src/luci/modal*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
-          cp web/src/style/*.css openwrt/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
-          cp web/src/luci/view/*.js openwrt/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo/
-          cp web/openwrt/acl.d/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/rpcd/acl.d/
-          cp web/openwrt/menu/luci-app-getmygeo.json openwrt/luci-app-getmygeo/files/usr/share/luci/menu.d/
+          mkdir -p staged/feed/luci-app-getmygeo/files/www/luci-static/resources/getmygeo \
+                   staged/feed/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo \
+                   staged/feed/luci-app-getmygeo/files/usr/share/rpcd/acl.d \
+                   staged/feed/luci-app-getmygeo/files/usr/share/luci/menu.d
+          cp openwrt/luci-app-getmygeo/Makefile staged/feed/luci-app-getmygeo/Makefile
+          cp web/dist/api.js staged/feed/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/api.js
+          cp web/dist/build-hash.txt staged/feed/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/build-hash.txt
+          cp web/src/luci/modal*.js staged/feed/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/style/*.css staged/feed/luci-app-getmygeo/files/www/luci-static/resources/getmygeo/
+          cp web/src/luci/view/*.js staged/feed/luci-app-getmygeo/files/www/luci-static/resources/view/getmygeo/
+          cp web/openwrt/acl.d/luci-app-getmygeo.json staged/feed/luci-app-getmygeo/files/usr/share/rpcd/acl.d/
+          cp web/openwrt/menu/luci-app-getmygeo.json staged/feed/luci-app-getmygeo/files/usr/share/luci/menu.d/
 
-          # Inject version into both Makefiles
           sed -i "s/^PKG_VERSION?=.*$/PKG_VERSION:=${PKG_VER}/" \
-            openwrt/getmygeo/Makefile openwrt/luci-app-getmygeo/Makefile
-
+            staged/feed/getmygeo/Makefile staged/feed/luci-app-getmygeo/Makefile
       - uses: actions/upload-artifact@v7
         with:
-          name: openwrt-staged-feed-${{ matrix.target.sdk_arch }}
-          path: openwrt/
+          name: openwrt-staged-all
+          path: staged/
           retention-days: 3
 
   package:
-    name: Package (${{ matrix.target.sdk_arch }} / ${{ matrix.branch.format }} / ${{ matrix.branch.branch }})
+    name: Package (${{ matrix.branch.format }} / ${{ matrix.branch.branch }})
     needs: [prepare, stage]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.prepare.outputs.targets) }}
         branch: ${{ fromJSON(needs.prepare.outputs.branches) }}
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: openwrt-staged-feed-${{ matrix.target.sdk_arch }}
-          path: .
-
-      - name: Build packages with OpenWrt SDK
-        uses: openwrt/gh-action-sdk@main
+          name: openwrt-staged-all
+          path: staged
+      - name: Build all packages in a single OpenWrt SDK container
         env:
-          ARCH: ${{ matrix.target.sdk_arch }}-${{ matrix.branch.branch }}
-          FEEDNAME: getmygeo
-          PACKAGES: getmygeo luci-app-getmygeo
-          INDEX: '1'
-          NO_SHFMT_CHECK: '1'
-          NO_REFRESH_CHECK: '1'
-          V: s
+          SDK_IMAGE: docker.io/openwrt/sdk:x86-64-${{ matrix.branch.branch }}
+          PKG_FORMAT: ${{ matrix.branch.format }}
+          TARGETS_JSON: ${{ needs.prepare.outputs.targets }}
+        run: |
+          set -euo pipefail
+          arch_list="$(jq -r '.[].sdk_arch' <<< "$TARGETS_JSON" | tr '\n' ' ')"
+          mkdir -p out
+          sudo chown -R 1000:1000 staged out
 
+          docker pull "$SDK_IMAGE"
+          docker run --rm \
+            -e PKG_FORMAT="$PKG_FORMAT" \
+            -e ARCH_LIST="$arch_list" \
+            -v "$PWD/staged/feed:/feed" \
+            -v "$PWD/staged/bins:/bins:ro" \
+            -v "$PWD/out:/out" \
+            "$SDK_IMAGE" bash -e -o pipefail -c '
+              # 1. Bootstrap SDK once (retry transient OpenWrt CDN 503 timeouts)
+              if [ ! -f Makefile ]; then
+                for attempt in 1 2 3; do
+                  if bash setup.sh; then break; fi
+                  if [ "$attempt" -eq 3 ]; then
+                    echo "setup.sh failed after 3 attempts" >&2
+                    exit 1
+                  fi
+                  echo "setup.sh attempt $attempt failed; retrying in 15s..." >&2
+                  sleep 15
+                done
+              fi
+
+              # 2. Configure local feed and update only required OpenWrt feeds once
+              cp feeds.conf.default feeds.conf
+              echo "src-link getmygeo /feed" >> feeds.conf
+              ./scripts/feeds update base packages luci getmygeo
+              make defconfig
+              ./scripts/feeds install -p getmygeo -f getmygeo luci-app-getmygeo
+
+              # 3. Build luci-app-getmygeo (PKGARCH=all) once with the first staged binary
+              #    to satisfy LUCI_DEPENDS=+getmygeo +luci-base, then discard that getmygeo copy.
+              mkdir -p /feed/getmygeo/files/usr/bin
+              first_arch="$(echo "$ARCH_LIST" | awk "{print \$1}")"
+              cp "/bins/${first_arch}/getmygeo" /feed/getmygeo/files/usr/bin/getmygeo
+              make package/luci-app-getmygeo/compile V=s -j"$(nproc)"
+              mkdir -p /out/all/getmygeo
+              find bin/packages -type f -name "luci-app-getmygeo*.${PKG_FORMAT}" -exec cp -f {} /out/all/getmygeo/ \;
+              rm -f bin/packages/*/getmygeo/getmygeo*
+
+              # 4. Pack and verify getmygeo for every target arch inside this single SDK container
+              for arch in $ARCH_LIST; do
+                echo "=== Packaging getmygeo for ${arch} (${PKG_FORMAT}) ==="
+                cp "/bins/${arch}/getmygeo" /feed/getmygeo/files/usr/bin/getmygeo
+                make package/getmygeo/clean package/getmygeo/compile V=s PKG_TARGET_ARCH="$arch"
+                mkdir -p "/out/${arch}/getmygeo"
+                found=""
+                for pkg in bin/packages/*/getmygeo/getmygeo*.${PKG_FORMAT}; do
+                  [ -e "$pkg" ] || continue
+                  cp -f "$pkg" "/out/${arch}/getmygeo/"
+                  found="/out/${arch}/getmygeo/$(basename "$pkg")"
+                done
+                if [ -z "$found" ]; then
+                  echo "No getmygeo ${PKG_FORMAT} produced for ${arch}" >&2
+                  exit 1
+                fi
+
+                # Verify package name, architecture metadata, and byte-exact binary inside archive
+                rm -rf /tmp/verify-pkg && mkdir -p /tmp/verify-pkg
+                if [ "$PKG_FORMAT" = "ipk" ]; then
+                  tar -xzf "$found" -C /tmp/verify-pkg
+                  ctrl="$(tar -xzOf /tmp/verify-pkg/control.tar.gz ./control 2>/dev/null || tar -xzOf /tmp/verify-pkg/control.tar.gz control)"
+                  echo "$ctrl" | grep -qx "Package: getmygeo"
+                  echo "$ctrl" | grep -qx "Architecture: ${arch}"
+                  tar -xzf /tmp/verify-pkg/data.tar.gz -C /tmp/verify-pkg ./usr/bin/getmygeo 2>/dev/null || tar -xzf /tmp/verify-pkg/data.tar.gz -C /tmp/verify-pkg usr/bin/getmygeo
+                else
+                  dump="$(./staging_dir/host/bin/apk adbdump "$found")"
+                  echo "$dump" | grep -qE "^[[:space:]]*name:[[:space:]]*getmygeo$"
+                  echo "$dump" | grep -qE "^[[:space:]]*arch:[[:space:]]*${arch}$"
+                  ./staging_dir/host/bin/apk extract --allow-untrusted --destination /tmp/verify-pkg "$found"
+                fi
+                cmp -s "/bins/${arch}/getmygeo" /tmp/verify-pkg/usr/bin/getmygeo
+                echo "Verified ${found} (arch=${arch}, binary byte-exact)"
+                rm -rf /tmp/verify-pkg bin/packages/*/getmygeo/getmygeo*
+              done
+            '
+
+          sudo chown -R "$(id -u):$(id -g)" staged out
+          find out -type f | sort
       - uses: actions/upload-artifact@v7
         with:
-          name: getmygeo-${{ needs.prepare.outputs.version }}-${{ matrix.target.sdk_arch }}-${{ matrix.branch.format }}
+          name: getmygeo-${{ needs.prepare.outputs.version }}-${{ matrix.branch.format }}
           path: |
-            bin/packages/**/getmygeo/*.ipk
-            bin/packages/**/getmygeo/*.apk
-            bin/packages/**/getmygeo/Packages*
-          if-no-files-found: warn
+            out/**/*.ipk
+            out/**/*.apk
+          if-no-files-found: error
 
   publish:
     name: Publish to GitHub Releases
@@ -274,13 +339,11 @@ jobs:
         with:
           pattern: getmygeo-${{ needs.prepare.outputs.version }}-*
           path: downloaded
-
       - name: Collect assets and generate SHA256SUMS
         run: |
           set -euo pipefail
           mkdir -p release-assets
-
-          # OpenWrt package filenames do not include the target arch, so append
+          # OpenWrt apk filenames do not include the target arch, so append
           # <sdk_arch> (from <sdk_arch>/getmygeo/<file>) for getmygeo packages.
           # luci-app-getmygeo is PKGARCH=all, so keep one copy per format.
           while IFS= read -r -d '' f; do
@@ -302,15 +365,12 @@ jobs:
                 ;;
             esac
           done < <(find downloaded -type f \( -name '*.ipk' -o -name '*.apk' \) -print0 | sort -z)
-
           if [ -z "$(ls -A release-assets)" ]; then
             echo "No .ipk or .apk files found to publish." >&2
             exit 1
           fi
-
           (cd release-assets && sha256sum -- * > SHA256SUMS)
           ls -lh release-assets
-
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -321,7 +381,6 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${PKG_VER}"
-
           if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release ${tag} already exists; uploading assets with --clobber"
             gh release upload "$tag" release-assets/* --repo "$REPO" --clobber
