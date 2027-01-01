@@ -6,13 +6,24 @@ PKG_RELEASE:=1
 
 PKG_LICENSE:=GPL-3.0-only
 
+PKG_TARGET_ARCH?=
+
 include $(INCLUDE_DIR)/package.mk
+
+ifneq ($(PKG_TARGET_ARCH),)
+  override RSTRIP:=:
+  override STRIP:=:
+  GETMYGEO_PKGARCH:=$(PKG_TARGET_ARCH)
+else
+  GETMYGEO_PKGARCH:=$(ARCH_PACKAGES)
+endif
 
 define Package/getmygeo
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Geo-list fetcher and converter daemon for OpenWrt
   USERID:=getmygeo:getmygeo
+  PKGARCH:=$(GETMYGEO_PKGARCH)
 endef
 
 define Package/getmygeo/description
