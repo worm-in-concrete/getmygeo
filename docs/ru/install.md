@@ -4,34 +4,33 @@
 
 ## Поддерживаемые ветки и архитектуры
 
-В GitHub Actions пакеты собираются под:
+В GitHub Actions (`.github/workflows/openwrt-package.yml`) собираются пакеты под:
 
-- `openwrt-24.10` (формат `.ipk`)
-- `openwrt-25.12` (формат `.apk`)
+- `openwrt-24.10` (`.ipk`)
+- `openwrt-25.12` (`.apk`)
 
 Архитектуры:
-
 `aarch64_generic`, `aarch64_cortex-a53`, `x86_64`, `arm_cortex-a9`, `arm_cortex-a7_neon-vfpv4`, `arm_cortex-a15_neon-vfpv4`, `mipsel_24kc`, `mips_24kc`.
 
-Пакет `luci-app-getmygeo` архитектурно независим (`PKGARCH=all`) и зависит от `getmygeo` и `luci-base`.
+Пакет `luci-app-getmygeo` имеет `PKGARCH=all` и зависит от `getmygeo` и `luci-base`.
 
 ## Установка пакетов
 
-Скачайте `getmygeo` и `luci-app-getmygeo` для вашей архитектуры и ветки OpenWrt (при необходимости проверьте `SHA256SUMS`) и скопируйте на роутер.
+Скачайте `getmygeo` и `luci-app-getmygeo` под вашу ветку и архитектуру (сверьте `SHA256SUMS`) и скопируйте на роутер.
 
-Для OpenWrt 24.10 (`opkg` / `.ipk`):
+OpenWrt 24.10 (`opkg`):
 
 ```sh
 opkg install ./getmygeo_*.ipk ./luci-app-getmygeo_*.ipk
 ```
 
-Для OpenWrt 25.12 (`apk`):
+OpenWrt 25.12 (`apk`):
 
 ```sh
 apk add --allow-untrusted ./getmygeo-*.apk ./luci-app-getmygeo-*.apk
 ```
 
-После установки проверьте конфигурацию и запустите сервис:
+Проверка и запуск службы:
 
 ```sh
 getmygeo check
@@ -40,7 +39,28 @@ getmygeo check
 /etc/init.d/rpcd reload
 ```
 
-Веб-интерфейс появится в LuCI в разделе **Services → GetMyGeo**. Если пункт меню не появился сразу, перезапустите `uhttpd` или обновите страницу без кэша.
+Веб-интерфейс появится в **Services → GetMyGeo**. Если меню не обновилось сразу — перезапустите `uhttpd` или обновите страницу без кэша браузера.
+
+## Что происходит при старте сервиса
+
+1. `init.d` (`START=90`, `USE_PROCD=1`) читает `/etc/default/getmygeo` и при включённом разделении привилегий восстанавливает права `0640 root:<группа>` на `/etc/config/getmygeo` (только если это обычный файл, не симлинк).
+2. `getmygeo daemon` проверяет конфигурацию и запускает брокер (или работает в одном процессе при `--no-drop-privs`).
+3. Брокер открывает каталоги песочницы, запускает непривилегированный рабочий процесс (по умолчанию пользователь `getmygeo`), поднимает сокеты `/var/run/getmygeo.sock` и `/var/run/getmygeo-rpcd.sock`.
+4. При `auto_update=1` и `update_on_boot=1` планировщик запускает проверку обновлений при старте.
+
+## Ориентир по потреблению ОЗУ
+
+Реальный замер на OpenWrt (режим с разделением процессов):
+
+| Процесс | `Name` в `/proc` | `VmRSS` | `VmHWM` (пик) |
+| --- | --- | --- | --- |
+| Брокер (родитель) | `getmygeo` | ~9.5 MiB | ~12.4 MiB |
+| Рабочий процесс (дочерний) | `7` (fd) | ~13.7 MiB | ~16.1 MiB |
+| Запрос / long-poll от `rpcd` (пока открыта вкладка LuCI) | `getmygeo` | ~7.4–7.7 MiB каждый | ~7.4–7.7 MiB |
+
+- В простое два процесса сервиса занимают **~23 MiB RSS** (пик **~28.5 MiB**).
+- При открытии LuCI запускается long-poll (`event.wait`, таймаут `5` сек, backoff при ошибке `1`–`16` сек) и обычные RPC-вызовы через `/usr/libexec/rpcd/getmygeo`; на время выполнения каждого запроса появляется дополнительный короткоживущий процесс `getmygeo`.
+- На роутерах с небольшим объёмом ОЗУ стоит задать `GOMEMLIMIT` (например, `64MiB`) в `/etc/default/getmygeo` и держать `chunk_mem_mb` небольшим (по умолчанию `4` MiB). При критичной нехватке памяти можно включить `GETMYGEO_NO_DROP_PRIVS=1` (останется один процесс демона).
 
 ## Ручное копирование файлов
 
@@ -58,14 +78,8 @@ getmygeo check
 | `web/openwrt/acl.d/luci-app-getmygeo.json` | `/usr/share/rpcd/acl.d/luci-app-getmygeo.json` |
 | `web/openwrt/menu/luci-app-getmygeo.json` | `/usr/share/luci/menu.d/luci-app-getmygeo.json` |
 
-После ручного копирования выставите права `0640` и владельца `root:getmygeo` на `/etc/config/getmygeo`, проверьте конфигурацию через `getmygeo check`, затем перезапустите `getmygeo`, `rpcd` и `uhttpd`.
+После ручного копирования выставите `chown root:getmygeo /etc/config/getmygeo && chmod 0640 /etc/config/getmygeo`, проверьте `getmygeo check`, перезапустите `getmygeo`, `rpcd` и `uhttpd`.
 
-## Обновление
+## Обновление пакетов
 
-При обновлении пакетов `/etc/config/getmygeo` и `/etc/default/getmygeo` помечены как `conffiles` и сохраняются. Скрипт `postinst` у `luci-app-getmygeo` сам очищает кэш LuCI (`/tmp/luci-indexcache*`, `/tmp/luci-modulecache/*`) и перезагружает `rpcd`.
-
-## Первый запуск на роутерах с малой ОЗУ
-
-- В `/etc/default/getmygeo` можно задать `GOMEMLIMIT` (например, `64MiB`).
-- В `/etc/config/getmygeo` уменьшите `chunk_mem_mb` при необходимости (по умолчанию `4` MiB).
-- Для `path_tmp_dir` по умолчанию в `config.sample` используется постоянное хранилище (`/etc/getmygeo/tmp`); если свободной ОЗУ достаточно и нужно беречь флеш-память, его можно переключить на `/tmp/getmygeo`.
+`/etc/config/getmygeo` и `/etc/default/getmygeo` отмечены как `conffiles` и сохраняются при обновлении. `postinst` пакета `luci-app-getmygeo` очищает `/tmp/luci-indexcache*` и `/tmp/luci-modulecache/*` и перезагружает `rpcd`.
