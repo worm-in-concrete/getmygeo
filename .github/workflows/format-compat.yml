@@ -1,0 +1,205 @@
+name: Format Compatibility
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/format-compat.yml'
+      - 'getmygeo/cmd/getmygeo-cli/**'
+      - 'getmygeo/internal/canonical/**'
+      - 'getmygeo/internal/converters/**'
+
+permissions:
+  contents: read
+
+jobs:
+  validate-formats:
+    name: Validate outputs with upstream tools
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Build getmygeo-cli
+        working-directory: getmygeo
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /tmp/getmygeo-cli ./cmd/getmygeo-cli
+
+      - name: Install system validators (dnsmasq, nftables, jq, unzip)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends dnsmasq-base nftables jq unzip
+
+      - name: Download upstream binaries (sing-box, mihomo, xray)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/validators
+          auth_header="Authorization: Bearer ${GH_TOKEN}"
+
+          # sing-box
+          sb_url="$(curl -fsSL -H "$auth_header" https://api.github.com/repos/SagerNet/sing-box/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^sing-box-[0-9.]+-linux-amd64\\.tar\\.gz$")) | .browser_download_url' \
+            | head -n1)"
+          test -n "$sb_url"
+          curl -fsSL "$sb_url" -o /tmp/sing-box.tar.gz
+          tar -xzf /tmp/sing-box.tar.gz -C /tmp/validators --strip-components=1 --wildcards '*/sing-box'
+          chmod +x /tmp/validators/sing-box
+          echo "sing-box: $(/tmp/validators/sing-box version | head -n1)"
+
+          # mihomo
+          mh_url="$(curl -fsSL -H "$auth_header" https://api.github.com/repos/MetaCubeX/mihomo/releases/latest \
+            | jq -r '.assets[] | select(.name | test("^mihomo-linux-amd64-compatible-v[0-9.]+\\.gz$")) | .browser_download_url' \
+            | head -n1)"
+          test -n "$mh_url"
+          curl -fsSL "$mh_url" | gunzip > /tmp/validators/mihomo
+          chmod +x /tmp/validators/mihomo
+          echo "mihomo: $(/tmp/validators/mihomo -v | head -n1)"
+
+          # xray-core
+          xr_url="$(curl -fsSL -H "$auth_header" https://api.github.com/repos/XTLS/Xray-core/releases/latest \
+            | jq -r '.assets[] | select(.name == "Xray-linux-64.zip") | .browser_download_url' \
+            | head -n1)"
+          test -n "$xr_url"
+          curl -fsSL "$xr_url" -o /tmp/xray.zip
+          unzip -q -j /tmp/xray.zip xray -d /tmp/validators
+          chmod +x /tmp/validators/xray
+          echo "xray: $(/tmp/validators/xray version | head -n1)"
+
+      - name: Generate and validate all 9 formats
+        run: |
+          set -euo pipefail
+          work=/tmp/compat-work
+          rm -rf "$work"
+          mkdir -p "$work/assets"
+
+          cat > "$work/domains.txt" <<'EOF'
+          domain:example.com
+          full:api.example.org
+          keyword:tracker
+          regexp:^ad\..*\.net$
+          EOF
+
+          cat > "$work/domains_simple.txt" <<'EOF'
+          domain:example.com
+          full:api.example.org
+          EOF
+
+          cat > "$work/ips.txt" <<'EOF'
+          1.1.1.0/24
+          8.8.8.8/32
+          2001:db8::/32
+          EOF
+
+          cli=/tmp/getmygeo-cli
+          sb=/tmp/validators/sing-box
+          mh=/tmp/validators/mihomo
+          xr=/tmp/validators/xray
+
+          echo "=== 1. srs (v1, v2, v3: domain & ip) ==="
+          for v in 1 2 3; do
+            "$cli" convert --in "$work/domains.txt" --type domain --to srs --format-version "$v" --out "$work/d-v${v}.srs"
+            "$sb" rule-set decompile "$work/d-v${v}.srs" -o "$work/d-v${v}.decompiled.json"
+            jq -e --argjson ver "$v" '.version == $ver and (.rules | length > 0)' "$work/d-v${v}.decompiled.json" >/dev/null
+            grep -q 'example.com' "$work/d-v${v}.decompiled.json"
+
+            "$cli" convert --in "$work/ips.txt" --type ip --to srs --format-version "$v" --out "$work/i-v${v}.srs"
+            "$sb" rule-set decompile "$work/i-v${v}.srs" -o "$work/i-v${v}.decompiled.json"
+            jq -e --argjson ver "$v" '.version == $ver and (.rules | length > 0)' "$work/i-v${v}.decompiled.json" >/dev/null
+            grep -q '1.1.1.0/24' "$work/i-v${v}.decompiled.json"
+          done
+          echo "srs OK"
+
+          echo "=== 2. json (sing-box v1, v2, v3: domain & ip) ==="
+          for v in 1 2 3; do
+            "$cli" convert --in "$work/domains.txt" --type domain --to json --format-version "$v" --out "$work/d-v${v}.json"
+            jq -e --argjson ver "$v" '.version == $ver and (.rules | length > 0)' "$work/d-v${v}.json" >/dev/null
+            "$sb" rule-set compile "$work/d-v${v}.json" -o "$work/d-v${v}.compiled.srs"
+
+            "$cli" convert --in "$work/ips.txt" --type ip --to json --format-version "$v" --out "$work/i-v${v}.json"
+            jq -e --argjson ver "$v" '.version == $ver and (.rules | length > 0)' "$work/i-v${v}.json" >/dev/null
+            "$sb" rule-set compile "$work/i-v${v}.json" -o "$work/i-v${v}.compiled.srs"
+          done
+          echo "json OK"
+
+          echo "=== 3. mrs (domain & ipcidr) ==="
+          "$cli" convert --in "$work/domains_simple.txt" --type domain --to mrs --out "$work/d.mrs"
+          "$mh" convert-ruleset domain mrs "$work/d.mrs" "$work/d.mrs.txt"
+          grep -q 'example.com' "$work/d.mrs.txt"
+
+          "$cli" convert --in "$work/ips.txt" --type ip --to mrs --out "$work/i.mrs"
+          "$mh" convert-ruleset ipcidr mrs "$work/i.mrs" "$work/i.mrs.txt"
+          grep -q '1.1.1.0/24' "$work/i.mrs.txt"
+          echo "mrs OK"
+
+          echo "=== 4. mihomo YAML (domain, ipcidr, classical) ==="
+          "$cli" convert --in "$work/domains_simple.txt" --type domain --to mihomo --format-target domain --out "$work/d.yaml"
+          "$mh" convert-ruleset domain yaml "$work/d.yaml" "$work/d.yaml.mrs"
+
+          "$cli" convert --in "$work/ips.txt" --type ip --to mihomo --format-target ipcidr --out "$work/i.yaml"
+          "$mh" convert-ruleset ipcidr yaml "$work/i.yaml" "$work/i.yaml.mrs"
+
+          "$cli" convert --in "$work/domains.txt" --source "$work/ips.txt" --type domain --to mihomo --format-target classical --out "$work/c.yaml"
+          grep -q '^payload:' "$work/c.yaml"
+          grep -q 'DOMAIN-SUFFIX,example.com' "$work/c.yaml"
+          grep -q 'DOMAIN,api.example.org' "$work/c.yaml"
+          grep -q 'IP-CIDR,1.1.1.0/24' "$work/c.yaml"
+          grep -q 'IP-CIDR6,2001:db8::/32' "$work/c.yaml"
+          echo "mihomo YAML OK"
+
+          echo "=== 5. dat (geosite & geoip via Xray-core) ==="
+          "$cli" convert --in "$work/domains.txt" --type domain --tag testsite --to dat --out "$work/assets/geosite.dat"
+          "$cli" convert --in "$work/ips.txt" --type ip --tag testip --to dat --out "$work/assets/geoip.dat"
+          cat > "$work/xray.json" <<'EOF'
+          {
+            "log": { "loglevel": "warning" },
+            "inbounds": [{ "listen": "127.0.0.1", "port": 10808, "protocol": "socks" }],
+            "outbounds": [{ "tag": "direct", "protocol": "freedom" }],
+            "routing": {
+              "rules": [
+                { "type": "field", "domain": ["geosite:testsite"], "outboundTag": "direct" },
+                { "type": "field", "ip": ["geoip:testip"], "outboundTag": "direct" }
+              ]
+            }
+          }
+          EOF
+          XRAY_LOCATION_ASSET="$work/assets" "$xr" run -test -c "$work/xray.json"
+          echo "dat OK"
+
+          echo "=== 6. dnsmasq (server, address, nftset, ipset) ==="
+          for tgt in "server:127.0.0.1#5353" "address:0.0.0.0" "nftset:4#inet#fw#vpn" "ipset:vpnset"; do
+            safe="${tgt//[:#]/_}"
+            "$cli" convert --in "$work/domains.txt" --type domain --to dnsmasq --format-target "$tgt" --out "$work/dm-${safe}.conf"
+            /usr/sbin/dnsmasq --test -C "$work/dm-${safe}.conf"
+          done
+          echo "dnsmasq OK"
+
+          echo "=== 7. nftables (ipv4 & ipv6 wrapped set syntax check) ==="
+          "$cli" convert --in "$work/ips.txt" --type ip --aggregate --to nftables --format-target gmg_test --out "$work/i.nft"
+          {
+            echo "table inet compat_check {"
+            cat "$work/i.nft"
+            echo "}"
+          } > "$work/wrapped.nft"
+          cat "$work/wrapped.nft"
+          nft -c -f "$work/wrapped.nft"
+          echo "nftables OK"
+
+          echo "=== 8. adblock ==="
+          "$cli" convert --in "$work/domains.txt" --type domain --to adblock --out "$work/ab.txt"
+          test -s "$work/ab.txt"
+          ! grep -qvE '^\|\|[a-z0-9.-]+\^$' "$work/ab.txt"
+          grep -qx '||example.com^' "$work/ab.txt"
+          echo "adblock OK"
+
+          echo "=== 9. plain (round-trip via inspect --find & srs) ==="
+          "$cli" convert --in "$work/domains.txt" --source "$work/ips.txt" --type domain --to plain --out "$work/out.plain.txt"
+          "$cli" inspect --find example.com --format plain "$work/out.plain.txt" | grep -q 'example.com'
+          "$cli" inspect --find 1.1.1.0/24 --format plain "$work/out.plain.txt" | grep -q '1.1.1.0/24'
+          echo "plain OK"
