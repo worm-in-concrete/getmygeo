@@ -21,7 +21,7 @@
 | `json` | `.json` | `3` | `1`–`3` | JSON rule-set для sing-box (`{ "version": N, "rules": [...] }`) |
 | `dnsmasq` | `.conf` | — | — | Только доменные правила (`domain`, `full`); CIDR, keyword и regexp пропускаются |
 | `nftables` | `.nft` | — | — | Определение набора `nftables` |
-| `adblock` | `.txt` | — | — | Только доменные правила в виде `||domain^`; CIDR, keyword и regexp пропускаются |
+| `adblock` | `.txt` | — | — | Только доменные правила в виде <code>&#124;&#124;domain^</code>; CIDR, keyword и regexp пропускаются |
 | `mihomo` | `.yaml` | — | — | YAML-файл с ключом `payload:` (пишется без внешних YAML-библиотек) |
 
 Входной формат определяется автоматически по HTTP-заголовкам, содержимому файла (magic bytes / структуре) или расширению URL.
